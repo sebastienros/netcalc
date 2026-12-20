@@ -1,0 +1,92 @@
+---
+title: NetCalc
+description: A culture-invariant, NativeAOT-compatible mathematical and business-rule expression evaluator for .NET powered by source-generated Parlot parsers and MicroJit native code generation.
+layout: base.html
+body_class: home
+liquid: true
+---
+<main id="main" class="home" data-pagefind-ignore="all">
+  <section class="hero">
+    <div class="hero__copy">
+      <p class="eyebrow"><span class="eyebrow__dot"></span>Pure C# · AllowUnsafeBlocks=false · NativeAOT-first · MIT licensed</p>
+      <h1 class="hero__title">NetCalc. <em>Native-compiled expressions</em> <em>for .NET &amp; NativeAOT.</em></h1>
+      <p class="hero__lede">A culture-invariant expression evaluation engine powered by source-generated <strong>Parlot</strong> parsers (zero runtime Parlot dependency) and <strong>MicroJit</strong> native x64/ARM64 machine code generation — running at <strong>~5 ns</strong> on CoreCLR and <strong>~6 ns</strong> inside NativeAOT, with zero allocations.</p>
+      <div class="hero__actions">
+        <a class="button button--primary" href="{{ meta.base }}guide/getting-started/">Get started</a>
+        <a class="button button--ghost" href="{{ meta.base }}benchmarks/">Benchmarks</a>
+        <a class="button button--ghost" href="{{ meta.base }}api/">API reference</a>
+      </div>
+      <div class="install" data-copy-root>
+        <span class="install__prompt" aria-hidden="true">$</span>
+        <code class="install__command">dotnet add package NetCalc</code>
+        <button class="install__copy" type="button" data-copy>Copy</button>
+      </div>
+    </div>
+    <div class="hero__visual" aria-label="C# example compiling and evaluating an expression with NetCalc">
+      <div class="terminal">
+        <div class="terminal__bar"><span></span><span></span><span></span><p>Program.cs (AllowUnsafeBlocks=false, PublishAot=true)</p></div>
+<pre class="terminal__body"><code><span class="t-accent">using</span> NetCalc;
+
+<span class="t-accent">using var</span> expr = <span class="t-strong">MathEngine</span>.Compile(
+    <span class="t-ok">"x * x * 3.5 + y * 2.25 - z * 0.5 + 1.0"</span>,
+    <span class="t-ok">"x"</span>, <span class="t-ok">"y"</span>, <span class="t-ok">"z"</span>);
+
+<span class="t-accent">using var</span> session = expr.CreateSession();
+<span class="t-accent">double</span> result = session.Evaluate(12.5, 4.75, 16.0);
+Console.WriteLine(result);</code></pre>
+        <div class="terminal__bar terminal__bar--split"><p>Output (NativeAOT linux-x64, IsDynamicCodeCompiled=False)</p></div>
+<pre class="terminal__body"><code><span class="t-cyan">550.5625</span>  <span class="t-dim">// 6.1 ns/call · DirectF64 ABI · 0 B allocated</span></code></pre>
+      </div>
+      <img class="hero__mark" src="{{ meta.base }}assets/logo.svg" alt="" width="260" height="260">
+    </div>
+  </section>
+
+  <section class="twelve" aria-labelledby="features-title">
+    <header class="section-head">
+      <p class="section-head__kicker">Capabilities</p>
+      <h2 id="features-title">Fast across every mode: one-shot, cached, and batch</h2>
+    </header>
+    <ol class="twelve__grid">
+      <li><span class="n">01</span><h3>Zero-AST One-Shot</h3><p>Uncached <code>MathEngine.Evaluate(...)</code> evaluates directly inside a source-generated Parlot parser without building an AST or compiling.</p><a href="{{ meta.base }}guide/getting-started/">Getting started</a></li>
+      <li><span class="n">02</span><h3>NativeAOT Machine Code</h3><p>Zero <code>Reflection.Emit</code>, zero <code>DynamicMethod</code>. MicroJit compiles expressions directly to native x64 and ARM64 code even in NativeAOT.</p><a href="{{ meta.base }}guide/architecture-and-nativeaot/">Architecture &amp; AOT</a></li>
+      <li><span class="n">03</span><h3>Culture-Invariant Grammar</h3><p>Numbers, dates, and operators always parse identically across locales (`.` decimal separator, ISO-8601 dates, explicit exponents).</p><a href="{{ meta.base }}guide/syntax-and-types/">Syntax &amp; types</a></li>
+      <li><span class="n">04</span><h3>Full Tier-1 Types</h3><p>Exact <code>Int64</code>, IEEE-754 <code>Double</code>, <code>Boolean</code> algebra, <code>String</code> functions, <code>DateTime</code> &amp; <code>TimeSpan</code> durations, and <code>null</code> coalescing (<code>??</code>).</p><a href="{{ meta.base }}guide/syntax-and-types/">Syntax &amp; types</a></li>
+      <li><span class="n">05</span><h3>Unified Arguments</h3><p>Pass variables, lazy value providers, or custom delegate operations (<code>custom(a, b)</code>) at compile time or per evaluation.</p><a href="{{ meta.base }}guide/variables-and-functions/">Variables &amp; functions</a></li>
+      <li><span class="n">06</span><h3>Cacheable &amp; Disposable</h3><p><code>CompiledExpression</code> is thread-safe, cacheable, and implements <code>IDisposable</code> to release native executable memory deterministically.</p><a href="{{ meta.base }}guide/batch-and-sessions/">Sessions &amp; batch</a></li>
+      <li><span class="n">07</span><h3>Sessions &amp; Batch Kernels</h3><p>Stack-allocated <code>MathEvaluationSession</code> amortizes lease setup (~5 ns/call), and <code>EvaluateBatchRows</code> runs a 4×-unrolled native loop.</p><a href="{{ meta.base }}guide/batch-and-sessions/">Sessions &amp; batch</a></li>
+      <li><span class="n">08</span><h3>Zero Runtime Parlot Dep</h3><p><code>Parlot.SourceGenerator</code> is compile-time only (<code>PrivateAssets="all"</code>); only <code>MicroJit</code> ships at runtime.</p><a href="{{ meta.base }}guide/architecture-and-nativeaot/">Architecture &amp; AOT</a></li>
+    </ol>
+  </section>
+
+  <section class="flow" aria-labelledby="code-title">
+    <div class="flow__copy">
+      <p class="section-head__kicker">Business Rules &amp; Custom Operations</p>
+      <h2 id="code-title">From math formulas to typed business rules</h2>
+      <p>Combine booleans, strings, ISO dates, durations, null-coalescing, and custom C# delegates in one culture-invariant expression language. Pure numeric/boolean expressions stay on the unboxed native <code>F64</code> fast path automatically.</p>
+      <a class="button button--ghost" href="{{ meta.base }}guide/variables-and-functions/">Variables &amp; functions</a>
+    </div>
+    <div class="flow__code">
+<pre data-lang="csharp"><code class="language-csharp">using var rule = MathEngine.Compile(
+    "!isCancelled and (tier == 'gold' or tier == 'platinum') " +
+    "and startsWith(toLower(email), 'vip') " +
+    "and (expiresAt ?? date('2099-01-01')) > createdAt + duration('30d')");
+
+bool eligible = rule.EvaluateBoolean(
+    ("isCancelled", false),
+    ("tier", "gold"),
+    ("email", "VIP.Alice@example.com"),
+    ("expiresAt", CalcValue.Null),
+    ("createdAt", new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc)));
+</code></pre>
+    </div>
+  </section>
+
+  <section class="cta">
+    <h2>See how NetCalc compares on CoreCLR &amp; NativeAOT.</h2>
+    <p>Side-by-side benchmarks against NCalc, MathEvaluator, DynamicExpresso, Jace, and Flee across one-shot, cached, and batch workloads.</p>
+    <a class="button button--primary" href="{{ meta.base }}benchmarks/">View benchmarks</a>
+  </section>
+</main>
+<footer class="site-footer">
+  <p>NetCalc is released under the MIT License. This site is built with <a href="https://sebastienros.github.io/douze/">Douze</a> from <a href="{{ meta.repo }}/tree/main/docs">docs/</a>.</p>
+</footer>

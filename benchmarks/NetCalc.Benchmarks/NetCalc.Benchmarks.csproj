@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\NetCalc\NetCalc.csproj" />
+    <PackageReference Include="BenchmarkDotNet" />
+    <PackageReference Include="NCalcSync" />
+    <PackageReference Include="NCalc.LambdaCompilation" />
+    <PackageReference Include="MathEvaluator" />
+    <PackageReference Include="Jace" />
+    <PackageReference Include="DynamicExpresso.Core" />
+    <PackageReference Include="Flee" />
+  </ItemGroup>
+
+</Project>

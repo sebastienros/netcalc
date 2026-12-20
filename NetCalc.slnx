@@ -1,0 +1,14 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/NetCalc/NetCalc.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/NetCalc.Tests/NetCalc.Tests.csproj" />
+  </Folder>
+  <Folder Name="/samples/">
+    <Project Path="samples/NetCalc.NativeAotSmoke/NetCalc.NativeAotSmoke.csproj" />
+  </Folder>
+  <Folder Name="/benchmarks/">
+    <Project Path="benchmarks/NetCalc.Benchmarks/NetCalc.Benchmarks.csproj" />
+  </Folder>
+</Solution>

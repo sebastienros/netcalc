@@ -1,0 +1,23 @@
+# Top-level sections render as header tabs; nested items render in the sidebar.
+# Bare URLs are automatically labeled with the target page's title.
+
+- label: Guide
+  href: /netcalc/guide/getting-started/
+  items:
+    - label: Fundamentals
+      items:
+        - /netcalc/guide/getting-started/
+        - /netcalc/guide/syntax-and-types/
+        - /netcalc/guide/variables-and-functions/
+    - label: Performance & Runtime
+      items:
+        - /netcalc/guide/batch-and-sessions/
+        - /netcalc/guide/architecture-and-nativeaot/
+
+- label: Benchmarks
+  href: /netcalc/benchmarks/
+  items:
+    - /netcalc/benchmarks/
+
+- label: API
+  href: /netcalc/api/

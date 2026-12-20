@@ -1,0 +1,7 @@
+title: NetCalc
+tagline: Culture-invariant, NativeAOT-compatible expression evaluator for .NET powered by Parlot and MicroJit.
+base: /netcalc/
+repo: https://github.com/sebastienros/netcalc
+edit: https://github.com/sebastienros/netcalc/edit/main/docs/
+nuget: https://www.nuget.org/packages/NetCalc
+feedz: https://feedz.io/org/sebastienros/repository/netcalc/packages/NetCalc
