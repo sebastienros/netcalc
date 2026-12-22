@@ -449,8 +449,8 @@ public sealed class CompiledExpression : IDisposable
     public BoundExpressionEvaluator CreateBoundEvaluator() => new(this);
 
     /// <summary>
-    /// Evaluates a 1-variable expression across an entire input span in a single native 4x-unrolled
-    /// MicroJit loop (<c>results[i] = f(x[i])</c>), with zero heap allocations and zero copies.
+    /// Evaluates a 1-variable expression across an entire input span (<c>results[i] = f(x[i])</c>)
+    /// using MicroJit's auto-vectorized AVX2/SSE2/NEON SIMD kernel when available, with zero heap allocations.
     /// </summary>
     public void EvaluateBatch(
         ReadOnlySpan<double> x,
@@ -462,12 +462,18 @@ public sealed class CompiledExpression : IDisposable
             throw new ArgumentException($"Output span length ({results.Length}) must be at least input length ({x.Length}).", nameof(results));
         if (x.IsEmpty) return;
 
+        if (_evalFn.HasSimdBatchKernel && customFunctions is null && !_usesVariadicScratchStack)
+        {
+            _evalFn.InvokeBatch(x, results[..x.Length]);
+            return;
+        }
+
         InvokeBatchRowsCore(x, results[..x.Length], customFunctions);
     }
 
     /// <summary>
     /// Evaluates a 2-variable expression across parallel input spans (<c>results[i] = f(x[i], y[i])</c>)
-    /// using stack-allocated chunk interleaving and a native 4x-unrolled MicroJit loop (zero heap allocations).
+    /// using MicroJit's auto-vectorized AVX2/SSE2/NEON SIMD kernel when available, with zero heap allocations.
     /// </summary>
     public void EvaluateBatch(
         ReadOnlySpan<double> x,
@@ -482,6 +488,12 @@ public sealed class CompiledExpression : IDisposable
         if (results.Length < count)
             throw new ArgumentException($"Output span length ({results.Length}) must be at least input length ({count}).", nameof(results));
         if (count == 0) return;
+
+        if (_evalFn.HasSimdBatchKernel && customFunctions is null && !_usesVariadicScratchStack)
+        {
+            _evalFn.InvokeBatch(x, y, results[..count]);
+            return;
+        }
 
         var kernel = GetOrCreateBatchKernel(inPlaceSingleVar: false);
         MathCallState? callState = customFunctions is not null ? BuildCallState(customFunctions) : null;
@@ -505,7 +517,7 @@ public sealed class CompiledExpression : IDisposable
 
     /// <summary>
     /// Evaluates a 3-variable expression across parallel input spans (<c>results[i] = f(x[i], y[i], z[i])</c>)
-    /// using stack-allocated chunk interleaving and a native 4x-unrolled MicroJit loop (zero heap allocations).
+    /// using MicroJit's auto-vectorized AVX2/SSE2/NEON SIMD kernel when available, with zero heap allocations.
     /// </summary>
     public void EvaluateBatch(
         ReadOnlySpan<double> x,
@@ -521,6 +533,12 @@ public sealed class CompiledExpression : IDisposable
         if (results.Length < count)
             throw new ArgumentException($"Output span length ({results.Length}) must be at least input length ({count}).", nameof(results));
         if (count == 0) return;
+
+        if (_evalFn.HasSimdBatchKernel && customFunctions is null && !_usesVariadicScratchStack)
+        {
+            _evalFn.InvokeBatch(x, y, z, results[..count]);
+            return;
+        }
 
         var kernel = GetOrCreateBatchKernel(inPlaceSingleVar: false);
         MathCallState? callState = customFunctions is not null ? BuildCallState(customFunctions) : null;
@@ -546,7 +564,7 @@ public sealed class CompiledExpression : IDisposable
 
     /// <summary>
     /// Evaluates a 4-variable expression across parallel input spans (<c>results[i] = f(x[i], y[i], z[i], w[i])</c>)
-    /// using stack-allocated chunk interleaving and a native 4x-unrolled MicroJit loop (zero heap allocations).
+    /// using MicroJit's auto-vectorized AVX2/SSE2/NEON SIMD kernel when available, with zero heap allocations.
     /// </summary>
     public void EvaluateBatch(
         ReadOnlySpan<double> x,
@@ -563,6 +581,12 @@ public sealed class CompiledExpression : IDisposable
         if (results.Length < count)
             throw new ArgumentException($"Output span length ({results.Length}) must be at least input length ({count}).", nameof(results));
         if (count == 0) return;
+
+        if (_evalFn.HasSimdBatchKernel && customFunctions is null && !_usesVariadicScratchStack)
+        {
+            _evalFn.InvokeBatch(x, y, z, w, results[..count]);
+            return;
+        }
 
         var kernel = GetOrCreateBatchKernel(inPlaceSingleVar: false);
         MathCallState? callState = customFunctions is not null ? BuildCallState(customFunctions) : null;
@@ -589,7 +613,7 @@ public sealed class CompiledExpression : IDisposable
 
     /// <summary>
     /// Evaluates an expression of any variable count <c>K</c> across row-major interleaved inputs
-    /// (<c>[v0, v1, ..., v_{K-1}, ...]</c>) in a single native 4x-unrolled MicroJit loop with zero copies and zero allocations.
+    /// (<c>[v0, v1, ..., v_{K-1}, ...]</c>) using MicroJit's SIMD batch kernel when available, with zero heap allocations.
     /// </summary>
     public void EvaluateBatchRows(
         ReadOnlySpan<double> rows,
@@ -619,12 +643,95 @@ public sealed class CompiledExpression : IDisposable
         if (rows.Length < required)
             throw new ArgumentException($"Interleaved input span length ({rows.Length}) must be at least {results.Length} * {k} = {required}.", nameof(rows));
 
+        if (_evalFn.HasSimdBatchKernel && customFunctions is null && !_usesVariadicScratchStack && k <= 4)
+        {
+            InvokeBatchRowsViaSimd(rows, results, k);
+            return;
+        }
+
         InvokeBatchRowsCore(rows, results, customFunctions);
     }
 
+    private void InvokeBatchRowsViaSimd(ReadOnlySpan<double> rows, Span<double> results, int k)
+    {
+        int count = results.Length;
+        if (k == 1)
+        {
+            _evalFn.InvokeBatch(rows[..count], results);
+            return;
+        }
+
+        const int ChunkRows = 256;
+        using var session = _evalFn.CreateSession();
+
+        if (k == 2)
+        {
+            Span<double> c0 = stackalloc double[ChunkRows];
+            Span<double> c1 = stackalloc double[ChunkRows];
+            int offset = 0;
+            while (offset < count)
+            {
+                int n = Math.Min(ChunkRows, count - offset);
+                int src = offset * 2;
+                for (int i = 0; i < n; i++, src += 2)
+                {
+                    c0[i] = rows[src];
+                    c1[i] = rows[src + 1];
+                }
+                session.InvokeBatch(c0[..n], c1[..n], results.Slice(offset, n));
+                offset += n;
+            }
+            return;
+        }
+
+        if (k == 3)
+        {
+            Span<double> c0 = stackalloc double[ChunkRows];
+            Span<double> c1 = stackalloc double[ChunkRows];
+            Span<double> c2 = stackalloc double[ChunkRows];
+            int offset = 0;
+            while (offset < count)
+            {
+                int n = Math.Min(ChunkRows, count - offset);
+                int src = offset * 3;
+                for (int i = 0; i < n; i++, src += 3)
+                {
+                    c0[i] = rows[src];
+                    c1[i] = rows[src + 1];
+                    c2[i] = rows[src + 2];
+                }
+                session.InvokeBatch(c0[..n], c1[..n], c2[..n], results.Slice(offset, n));
+                offset += n;
+            }
+            return;
+        }
+
+        {
+            Span<double> c0 = stackalloc double[ChunkRows];
+            Span<double> c1 = stackalloc double[ChunkRows];
+            Span<double> c2 = stackalloc double[ChunkRows];
+            Span<double> c3 = stackalloc double[ChunkRows];
+            int offset = 0;
+            while (offset < count)
+            {
+                int n = Math.Min(ChunkRows, count - offset);
+                int src = offset * 4;
+                for (int i = 0; i < n; i++, src += 4)
+                {
+                    c0[i] = rows[src];
+                    c1[i] = rows[src + 1];
+                    c2[i] = rows[src + 2];
+                    c3[i] = rows[src + 3];
+                }
+                session.InvokeBatch(c0[..n], c1[..n], c2[..n], c3[..n], results.Slice(offset, n));
+                offset += n;
+            }
+        }
+    }
+
     /// <summary>
-    /// Evaluates a 1-variable expression in-place (<c>values[i] = f(values[i])</c>) in a single native
-    /// 4x-unrolled MicroJit loop with zero copies and zero allocations.
+    /// Evaluates a 1-variable expression in-place (<c>values[i] = f(values[i])</c>) using MicroJit's
+    /// auto-vectorized AVX2/SSE2/NEON SIMD kernel when available, with zero heap allocations.
     /// </summary>
     public void EvaluateBatchInPlace(
         Span<double> values,
@@ -632,6 +739,12 @@ public sealed class CompiledExpression : IDisposable
     {
         EnsureBatchEligible(expectedVariables: 1);
         if (values.IsEmpty) return;
+
+        if (_evalFn.HasSimdBatchKernel && customFunctions is null && !_usesVariadicScratchStack)
+        {
+            _evalFn.InvokeBatch(values, values);
+            return;
+        }
 
         var kernel = GetOrCreateBatchKernel(inPlaceSingleVar: true);
         MathCallState? callState = customFunctions is not null ? BuildCallState(customFunctions) : null;

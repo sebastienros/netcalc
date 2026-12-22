@@ -10,7 +10,7 @@ liquid: true
     <div class="hero__copy">
       <p class="eyebrow"><span class="eyebrow__dot"></span>Pure C# · AllowUnsafeBlocks=false · NativeAOT-first · MIT licensed</p>
       <h1 class="hero__title">NetCalc. <em>Native-compiled expressions</em> <em>for .NET &amp; NativeAOT.</em></h1>
-      <p class="hero__lede">A culture-invariant expression evaluation engine powered by source-generated <strong>Parlot</strong> parsers (zero runtime Parlot dependency) and <strong>MicroJit</strong> native x64/ARM64 machine code generation — running at <strong>~5 ns</strong> on CoreCLR and <strong>~6 ns</strong> inside NativeAOT, with zero allocations.</p>
+      <p class="hero__lede">A culture-invariant expression evaluation engine powered by source-generated <strong>Parlot</strong> parsers (zero runtime Parlot dependency) and <strong>MicroJit</strong> native x64/ARM64 machine code &amp; AVX2/NEON SIMD generation — running at <strong>~1.1 ns/row</strong> in batch mode and <strong>~8 ns</strong> scalar across both CoreCLR and NativeAOT, with zero allocations.</p>
       <div class="hero__actions">
         <a class="button button--primary" href="{{ meta.base }}guide/getting-started/">Get started</a>
         <a class="button button--ghost" href="{{ meta.base }}benchmarks/">Benchmarks</a>
@@ -35,7 +35,7 @@ liquid: true
 <span class="t-accent">double</span> result = session.Evaluate(12.5, 4.75, 16.0);
 Console.WriteLine(result);</code></pre>
         <div class="terminal__bar terminal__bar--split"><p>Output (NativeAOT linux-x64, IsDynamicCodeCompiled=False)</p></div>
-<pre class="terminal__body"><code><span class="t-cyan">550.5625</span>  <span class="t-dim">// 6.1 ns/call · DirectF64 ABI · 0 B allocated</span></code></pre>
+<pre class="terminal__body"><code><span class="t-cyan">550.5625</span>  <span class="t-dim">// 7.9 ns scalar · 1.2 ns/row AVX2 batch · 0 B alloc</span></code></pre>
       </div>
       <img class="hero__mark" src="{{ meta.base }}assets/logo.svg" alt="" width="260" height="260">
     </div>

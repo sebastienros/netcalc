@@ -334,6 +334,13 @@ public class NativeAotBatchBenchmarks
     public void Cleanup() => _netCalc?.Dispose();
 
     [Benchmark(Baseline = true, OperationsPerInvoke = RowCount)]
+    public double NetCalc_Batch()
+    {
+        _netCalc.EvaluateBatch(_xs, _ys, _zs, _results);
+        return _results[RowCount - 1];
+    }
+
+    [Benchmark(OperationsPerInvoke = RowCount)]
     public double NetCalc_BatchRows()
     {
         _netCalc.EvaluateBatchRows(_rows, _results);

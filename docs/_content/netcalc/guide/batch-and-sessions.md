@@ -9,23 +9,25 @@ description: Choose between Evaluate, MathEvaluationSession, and compiled batch 
 |---|---|---|
 | **One-shot (uncached)** | `MathEngine.Evaluate(text, ...)` | Unique/ad-hoc expressions evaluated once; zero-AST direct evaluation |
 | **Thread-safe cached** | `compiled.Evaluate(x, y, z)` | Concurrent or infrequent calls against a shared cached `CompiledExpression` |
-| **Tight scalar loop** | `using var s = compiled.CreateSession(); s.Evaluate(...)` | High-frequency scalar loops (~5 ns CoreCLR, ~6 ns NativeAOT, 0 B alloc) |
-| **Bulk / columnar data** | `compiled.EvaluateBatchRows(rows, results)` or `EvaluateBatch(xs, ys, zs, results)` | Contiguous arrays/spans evaluated in a single 4×-unrolled native MicroJit loop |
+| **Tight scalar loop** | `using var s = compiled.CreateSession(); s.Evaluate(...)` | High-frequency scalar loops (~8 ns CoreCLR & NativeAOT, 0 B alloc) |
+| **Bulk / columnar data** | `compiled.EvaluateBatch(xs, ys, zs, results)` or `EvaluateBatchRows(rows, results)` | Auto-vectorized 256-bit AVX2 / SSE2 / ARM64 NEON SIMD batch kernels (~1.1–1.2 ns/row, 0 B alloc) |
 
 ## `MathEvaluationSession`
 
-`MathEvaluationSession` is a stack-allocated `ref struct` that acquires MicroJit's ref-counted module lease once and reuses it across calls. Because MicroJit `0.1.7+` compiles pure numeric/boolean expressions to its trap-free `DirectF64` register ABI (`double(double, double, double, double)`), each `session.Evaluate(...)` call crosses directly into native machine code with zero heap allocation.
+`MathEvaluationSession` is a stack-allocated `ref struct` that acquires MicroJit's ref-counted module lease once and reuses it across calls. Pure numeric/boolean expressions use MicroJit's trap-free `DirectAbiKind.F64` register ABI (`double(double, double, double, double)`), crossing directly into native machine code with zero heap allocation.
 
 ## Batch Kernels
 
-For contiguous row-major or structure-of-arrays (SoA) data, `CompiledExpression` lazily compiles a dedicated 4×-unrolled native MicroJit loop with hoisted `CheckBufWindow` bounds checks:
+For pure numeric expressions with 1–4 variables, `EvaluateBatch(x, ..., results)`, `EvaluateBatchInPlace(values)`, and `EvaluateBatchRows(rows, results)` automatically dispatch to MicroJit `0.3.0`'s auto-vectorized 256-bit AVX2 (`4×F64`), SSE2, or ARM64 NEON SIMD batch kernels (falling back cleanly to a 4×-unrolled `CheckBufWindow` native loop when custom delegates or >4 variables are used):
 
 ```csharp
 using var expr = MathEngine.Compile("x * x * 3.5 + y * 2.25 - z * 0.5 + 1.0", "x", "y", "z");
 
-double[] rows = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+double[] xs = [12.5, 2.0];
+double[] ys = [4.75, 3.0];
+double[] zs = [16.0, 4.0];
 double[] results = new double[2];
-expr.EvaluateBatchRows(rows, results);
+expr.EvaluateBatch(xs, ys, zs, results);
 ```
 
 Single-variable in-place mutation (`expr.EvaluateBatchInPlace(values)`) and 1–4 variable SoA overloads (`expr.EvaluateBatch(xs, ys, zs, results)`) are also built in with zero heap allocations.

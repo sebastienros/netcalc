@@ -20,6 +20,7 @@ internal struct CalcValue4
 internal static class MathIrCompiler
 {
     private const long MaxExactDoubleInt = 1L << 53;
+    private const int MaxDirectParameters = 4;
 
     private static readonly Dictionary<string, double> s_builtInConstants = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -211,7 +212,7 @@ internal static class MathIrCompiler
         Dictionary<string, int> varIndexMap,
         MathArgument?[]? defaultVarArgs)
     {
-        bool useBuffer = varNames.Count > IrFunctionSignature.MaxParameters;
+        bool useBuffer = varNames.Count > MaxDirectParameters;
         var mb = new IrModuleBuilder();
         var helpers = new HostHelperRegistry();
 
@@ -968,14 +969,7 @@ internal static class MathIrCompiler
         }
 
         private ValF64 EmitTruncate(ValF64 value)
-        {
-            var res = _fn.DeclareLocalF64();
-            _fn.IfElse(
-                _fn.Ge(value, _fn.ConstF64(0.0)),
-                () => _fn.StoreLocal(res, _fn.Floor(value)),
-                () => _fn.StoreLocal(res, _fn.Ceil(value)));
-            return _fn.LoadLocal(res);
-        }
+            => _fn.Select(_fn.Ge(value, _fn.ConstF64(0.0)), _fn.Floor(value), _fn.Ceil(value));
 
         private ValF64 EmitTernary(TernaryNode t)
         {
@@ -1147,7 +1141,7 @@ internal static class MathIrCompiler
 
             var (_, helperId) = GetOrRegisterCustomHelper(name, arity);
 
-            if (arity <= IrFunctionSignature.MaxParameters)
+            if (arity <= MaxDirectParameters)
             {
                 var irArgs = new IrValue[arity];
                 for (int i = 0; i < arity; i++) irArgs[i] = emittedArgs[i].AsValue();
@@ -1225,7 +1219,7 @@ internal static class MathIrCompiler
             _customFunctions.Add(new CustomFunctionDescriptor(name, arity, slotIndex, defaultArg.HasValue));
 
             HelperId helperId;
-            if (arity <= IrFunctionSignature.MaxParameters)
+            if (arity <= MaxDirectParameters)
             {
                 var sigParams = CreateF64ParamTypes(arity);
                 helperId = _mb.DeclareHelper(IrType.F64, sigParams);
@@ -1591,7 +1585,7 @@ internal static class MathIrCompiler
 
             var helperId = GetOrRegisterBuiltIn(name, arity);
 
-            if (arity <= IrFunctionSignature.MaxParameters)
+            if (arity <= MaxDirectParameters)
             {
                 var irArgs = new IrValue[arity];
                 for (int i = 0; i < arity; i++) irArgs[i] = emitted[i].AsValue();
@@ -1613,7 +1607,7 @@ internal static class MathIrCompiler
 
             var (_, helperId) = GetOrRegisterCustomHelper(name, arity);
 
-            if (arity <= IrFunctionSignature.MaxParameters)
+            if (arity <= MaxDirectParameters)
             {
                 var irArgs = new IrValue[arity];
                 for (int i = 0; i < arity; i++) irArgs[i] = emitted[i].AsValue();
@@ -1745,7 +1739,7 @@ internal static class MathIrCompiler
             var key = (name, arity);
             if (_builtInHelpers.TryGetValue(key, out var id)) return id;
 
-            if (arity <= IrFunctionSignature.MaxParameters)
+            if (arity <= MaxDirectParameters)
             {
                 var sigParams = CreateI32ParamTypes(arity);
                 id = _mb.DeclareHelper(IrType.I32, sigParams);
@@ -1805,7 +1799,7 @@ internal static class MathIrCompiler
             _customFunctions.Add(new CustomFunctionDescriptor(name, arity, slotIndex, defaultArg.HasValue));
 
             HelperId helperId;
-            if (arity <= IrFunctionSignature.MaxParameters)
+            if (arity <= MaxDirectParameters)
             {
                 var sigParams = CreateI32ParamTypes(arity);
                 helperId = _mb.DeclareHelper(IrType.I32, sigParams);
