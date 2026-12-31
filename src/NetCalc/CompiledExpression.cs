@@ -474,6 +474,10 @@ public sealed class CompiledExpression : IDisposable
     /// Opens a lightweight, stack-allocated <see cref="MathEvaluationSession"/> that amortizes
     /// MicroJit lease and execution context setup across tight evaluation loops.
     /// </summary>
+    // Prevent Tier-1 RyuJIT from inlining the 200-byte ExecutionSession struct copy (vmovdqu ymm/zmm)
+    // directly into a caller's tight loop without emitting vzeroupper before [SuppressGCTransition]
+    // calls into MicroJit's legacy-SSE DirectF64 code on AVX2/AVX-512 x64 hosts.
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public MathEvaluationSession CreateSession(IReadOnlyDictionary<string, MathArgument>? customFunctions = null)
     {
         if (_isDynamic)

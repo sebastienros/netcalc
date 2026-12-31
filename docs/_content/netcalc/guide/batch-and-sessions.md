@@ -9,8 +9,8 @@ description: Choose between Evaluate, MathEvaluationSession, and compiled batch 
 |---|---|---|
 | **One-shot (uncached)** | `MathEngine.Evaluate(text, ...)` | Unique/ad-hoc expressions evaluated once; zero-AST direct evaluation |
 | **Thread-safe cached** | `compiled.Evaluate(x, y, z)` | Concurrent or infrequent calls against a shared cached `CompiledExpression` |
-| **Tight scalar loop** | `using var s = compiled.CreateSession(); s.Evaluate(...)` | High-frequency scalar loops (~8 ns CoreCLR & NativeAOT, 0 B alloc) |
-| **Bulk / columnar data** | `compiled.EvaluateBatch(xs, ys, zs, results)` or `EvaluateBatchRows(rows, results)` | Auto-vectorized 256-bit AVX2 / SSE2 / ARM64 NEON SIMD batch kernels (~1.1–1.2 ns/row, 0 B alloc) |
+| **Tight scalar loop** | `using var s = compiled.CreateSession(); s.Evaluate(...)` | High-frequency scalar loops (~2.6 ns CoreCLR, ~3.3 ns NativeAOT, 0 B alloc) |
+| **Bulk / columnar data** | `compiled.EvaluateBatch(xs, ys, zs, results)` or `EvaluateBatchRows(rows, results)` | Auto-vectorized 256-bit AVX2 / SSE2 / ARM64 NEON SIMD batch kernels (~0.42–0.45 ns/row, 0 B alloc) |
 
 ## `MathEvaluationSession`
 
