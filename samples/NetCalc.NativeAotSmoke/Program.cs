@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using MicroJit.Runtime;
 using NetCalc;
 
 Console.WriteLine($"NetCalc NativeAOT Smoke Test (IsDynamicCodeSupported={RuntimeFeature.IsDynamicCodeSupported}, IsDynamicCodeCompiled={RuntimeFeature.IsDynamicCodeCompiled})");
@@ -60,6 +61,33 @@ using (var rule = MathEngine.Compile("!isCancelled and (tier == 'gold' or tier =
         ("createdAt", new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc)));
     if (!allowed)
         throw new InvalidOperationException("Tier-1 business rule smoke test returned false.");
+}
+
+// 7. Adaptive tiered optimization (O1 -> O2 with if-conversion unlocking SIMD batch in NativeAOT)
+using (var discount = MathEngine.Compile("if(x > 10, x * y * 0.85, x * y) + z * 0.1", new MathCompileOptions
+{
+    ParameterNames = ["x", "y", "z"],
+    Tiering = MathCompileOptions.DefaultTiering with { HotThreshold = 16, BackgroundCompilation = false },
+}))
+{
+    if (discount.CurrentOptimizationLevel != OptimizationLevel.O1)
+        throw new InvalidOperationException($"Expected initial tier O1, got {discount.CurrentOptimizationLevel}.");
+
+    double[] xs = new double[32];
+    double[] ys = new double[32];
+    double[] zs = new double[32];
+    double[] res = new double[32];
+    for (int i = 0; i < xs.Length; i++) { xs[i] = i; ys[i] = 2.0; zs[i] = 10.0; }
+
+    discount.EvaluateBatch(xs, ys, zs, res);
+
+    if (discount.CurrentOptimizationLevel != OptimizationLevel.O2)
+        throw new InvalidOperationException($"Expected promoted tier O2, got {discount.CurrentOptimizationLevel}.");
+    if (!discount.HasSimdBatchKernel)
+        throw new InvalidOperationException("Expected O2 if-conversion to unlock SIMD batch kernel.");
+
+    AssertClose("TieredDiscount[5]", 5.0 * 2.0 + 1.0, res[5]);
+    AssertClose("TieredDiscount[20]", 20.0 * 2.0 * 0.85 + 1.0, res[20]);
 }
 
 Console.WriteLine("All NetCalc NativeAOT smoke checks PASSED!");
