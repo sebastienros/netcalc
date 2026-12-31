@@ -10,7 +10,7 @@ description: How Parlot.SourceGenerator and MicroJit achieve native speed withou
 3. **Dual-Path MicroJit Lowering**:
    - **Numeric & Boolean Fast Path**: Pure numeric and boolean expressions lower directly to unboxed `IrType.F64` and branchless `ValI32` MicroJit IR, including native hardware math and libm transcendentals (`Sin`, `Cos`, `Exp`, `Log`, `Pow`, `Atan2`, etc.).
    - **Dynamic Tier-1 Path**: Expressions using strings, dates, durations, `null`, or exact 64-bit integers beyond $2^{53}$ lower to MicroJit IR operating over a compact 16-byte `CalcValue` slot table, with lazy fallback when runtime arguments introduce dynamic types.
-4. **Native Machine Code (`MicroJit`)**: MicroJit verifies the SSA IR and emits native x86-64 or ARM64 machine code directly into W^X ref-counted executable memory arenas, with an exact IR interpreter fallback on unsupported targets.
+4. **Adaptive Tiered Native Machine Code (`MicroJit 0.4.0`)**: MicroJit verifies the SSA IR and compiles native x86-64 or ARM64 machine code directly into W^X ref-counted executable memory arenas, with an exact IR interpreter fallback on unsupported targets. By default, NetCalc uses adaptive tiered optimization (`O1 → O2` for numeric/batch expressions, `O0 → O2` for dynamic Tier-1 rules), promoting hot expressions in the background to `O2` (GVN/CSE, if-conversion, LICM, global linear-scan register allocation, and lazy SIMD batch upgrades) while supporting static `O0`–`Oz` presets and custom `TieringOptions` via `MathCompileOptions`.
 
 ## Why NetCalc Stays Fast in NativeAOT
 

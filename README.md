@@ -5,9 +5,10 @@
 [![NuGet](https://img.shields.io/nuget/vpre/NetCalc.svg)](https://www.nuget.org/packages/NetCalc)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**NetCalc** is a culture-invariant, NativeAOT-compatible mathematical and business-rule expression evaluator for `.NET 10+` powered by source-generated [Parlot](https://github.com/sebastienros/parlot) parsers and [MicroJit](https://github.com/sebastienros/microjit) `0.3.0` native x64/ARM64 machine code and AVX2/SSE2/NEON SIMD batch generation.
+**NetCalc** is a culture-invariant, NativeAOT-compatible mathematical and business-rule expression evaluator for `.NET 10+` powered by source-generated [Parlot](https://github.com/sebastienros/parlot) parsers and [MicroJit](https://github.com/sebastienros/microjit) `0.4.0` native x64/ARM64 machine code, adaptive tiered optimization (`O0`–`Oz`), and lazy/tiered AVX2/SSE2/NEON SIMD batch generation.
 
 - **Zero runtime Parlot dependency** — both the AST parser and the zero-AST direct evaluator are compile-time source-generated (`PrivateAssets="all"`).
+- **Adaptive tiered optimization (`MicroJit 0.4.0`)** — pure numeric/boolean expressions start at `O1` (Direct-ABI + lazy SIMD on call #1) and dynamic Tier-1 rules start at `O0`, automatically promoting hot expressions in the background to `O2` (GVN/CSE, if-conversion unlocking SIMD on conditionals, global linear-scan regalloc); explicit static presets (`O0`–`Oz`) and zero-startup `Interpreter → O2` tiering are also configurable via `MathCompileOptions`.
 - **Real native machine code & AVX2 SIMD in NativeAOT** — zero `Reflection.Emit`, zero `DynamicMethod`, `AllowUnsafeBlocks=false`, `IsAotCompatible=true`, and zero trim/AOT warnings.
 - **Culture-invariant grammar** — numbers (`.`), ISO-8601 dates, and operators parse identically regardless of `CultureInfo.CurrentCulture`.
 - **Cacheable & disposable** — `CompiledExpression` is thread-safe, cacheable, and implements `IDisposable` to release native executable arenas deterministically.

@@ -18,7 +18,7 @@ description: Choose between Evaluate, MathEvaluationSession, and compiled batch 
 
 ## Batch Kernels
 
-For pure numeric expressions with 1–4 variables, `EvaluateBatch(x, ..., results)`, `EvaluateBatchInPlace(values)`, and `EvaluateBatchRows(rows, results)` automatically dispatch to MicroJit `0.3.0`'s auto-vectorized 256-bit AVX2 (`4×F64`), SSE2, or ARM64 NEON SIMD batch kernels (falling back cleanly to a 4×-unrolled `CheckBufWindow` native loop when custom delegates or >4 variables are used):
+For pure numeric expressions with 1–4 variables, `EvaluateBatch(x, ..., results)`, `EvaluateBatchInPlace(values)`, and `EvaluateBatchRows(rows, results)` automatically dispatch to MicroJit `0.4.0`'s lazily compiled, auto-vectorized 256-bit AVX2 (`4×F64`), SSE2, or ARM64 NEON SIMD batch kernels — including conditional `if(...)` / ternary expressions unlocked after `O2` if-conversion under adaptive tiered compilation (falling back cleanly to a 4×-unrolled `CheckBufWindow` native loop when custom delegates or >4 variables are used):
 
 ```csharp
 using var expr = MathEngine.Compile("x * x * 3.5 + y * 2.25 - z * 0.5 + 1.0", "x", "y", "z");

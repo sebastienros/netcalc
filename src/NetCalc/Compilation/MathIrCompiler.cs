@@ -226,18 +226,31 @@ internal static class MathIrCompiler
             ? fn.CheckBufWindow(new BufferId(0), fn.ConstI32(0), varNames.Count * sizeof(double))
             : null;
 
+        ValF64[]? directArgs = null;
+        if (!useBuffer && varNames.Count > 0)
+        {
+            directArgs = new ValF64[varNames.Count];
+            for (int i = 0; i < varNames.Count; i++)
+            {
+                directArgs[i] = fn.ArgF64(i);
+            }
+        }
+
         var customFunctions = new List<CustomFunctionDescriptor>();
-        var lowering = new NumericIrLoweringContext(mb, fn, helpers, varIndexMap, varWindow, options, customFunctions);
+        var lowering = new NumericIrLoweringContext(mb, fn, helpers, varIndexMap, varWindow, directArgs, options, customFunctions);
 
         var result = lowering.Emit(folded);
         fn.Return(result);
 
         var irModule = mb.Build(verify: true);
+        var (optimization, tiering) = options.ResolveMicroJitOptimization(isDynamicPath: false);
         var compileOptions = new CompilationOptions
         {
             Backend = options.Backend,
             RetainIr = options.RetainIr,
             CodeArena = options.CodeArena,
+            Optimization = optimization,
+            Tiering = tiering,
         };
 
         var compiledModule = JitCompiler.Compile(
@@ -247,6 +260,13 @@ internal static class MathIrCompiler
 
         var evalFn = compiledModule.GetFunction("eval");
         var fastResultKind = InferFastPathResultKind(folded);
+        bool mayTierUpToSimdBatch = !useBuffer
+            && varNames.Count is >= 1 and <= MaxDirectParameters
+            && customFunctions.Count == 0
+            && helpers.Count == 0
+            && compiledModule.ActiveBackend == JitBackendKind.NativeJit
+            && tiering.Enabled
+            && tiering.TargetOptimization.BatchSimd != BatchSimdMode.Disabled;
 
         return new CompiledExpression(
             expressionText,
@@ -262,7 +282,9 @@ internal static class MathIrCompiler
             isDynamic: false,
             fastResultKind: fastResultKind,
             dynamicModuleState: null,
-            compileOptions: options);
+            compileOptions: options,
+            mayTierUpToSimdBatch: mayTierUpToSimdBatch,
+            tierTargetLevel: tiering.Enabled ? tiering.TargetOptimization.Level : optimization.Level);
     }
 
     internal static (CompiledModule Module, CompiledFunction BatchFn, bool UsesVariadicScratchStack) CompileBatchModule(
@@ -290,7 +312,7 @@ internal static class MathIrCompiler
         fn.StoreLocal(outOffLocal, fn.ConstI32(0));
 
         var customFunctions = new List<CustomFunctionDescriptor>();
-        var lowering = new NumericIrLoweringContext(mb, fn, helpers, varIndexMap, null, options, customFunctions);
+        var lowering = new NumericIrLoweringContext(mb, fn, helpers, varIndexMap, null, null, options, customFunctions);
 
         var inBuf = new BufferId(0);
         var outBuf = inPlaceSingleVar ? new BufferId(0) : new BufferId(1);
@@ -361,6 +383,7 @@ internal static class MathIrCompiler
         fn.Return(rowCount);
 
         var irModule = mb.Build(verify: true);
+        var (optimization, tiering) = options.ResolveMicroJitOptimization(isDynamicPath: false);
         var compiledModule = JitCompiler.Compile(
             irModule,
             helpers.Count > 0 ? helpers : null,
@@ -369,6 +392,8 @@ internal static class MathIrCompiler
                 Backend = options.Backend,
                 RetainIr = options.RetainIr,
                 CodeArena = options.CodeArena,
+                Optimization = optimization,
+                Tiering = tiering,
             });
 
         return (compiledModule, compiledModule.GetFunction("eval_batch"), lowering.UsesVariadicScratchStack);
@@ -395,12 +420,15 @@ internal static class MathIrCompiler
 
         var moduleState = new DynamicModuleState(constants.ToArray());
         var irModule = mb.Build(verify: true);
+        var (optimization, tiering) = options.ResolveMicroJitOptimization(isDynamicPath: true);
         var compileOptions = new CompilationOptions
         {
             Backend = options.Backend,
             RetainIr = options.RetainIr,
             CodeArena = options.CodeArena,
             ModuleState = moduleState,
+            Optimization = optimization,
+            Tiering = tiering,
         };
 
         var compiledModule = JitCompiler.Compile(
@@ -424,7 +452,9 @@ internal static class MathIrCompiler
             isDynamic: true,
             fastResultKind: CalcValueKind.Null,
             dynamicModuleState: moduleState,
-            compileOptions: options);
+            compileOptions: options,
+            mayTierUpToSimdBatch: false,
+            tierTargetLevel: tiering.Enabled ? tiering.TargetOptimization.Level : optimization.Level);
     }
 
     private static IrType[] CreateF64ParamTypes(int count)
@@ -751,6 +781,7 @@ internal static class MathIrCompiler
         private readonly HostHelperRegistry _helpers;
         private readonly Dictionary<string, int> _varIndexMap;
         private ValWindow? _varWindow;
+        private readonly ValF64[]? _directArgs;
         private int _varWindowBaseOffset;
         private readonly MathCompileOptions _options;
         private readonly List<CustomFunctionDescriptor> _customFunctions;
@@ -771,6 +802,7 @@ internal static class MathIrCompiler
             HostHelperRegistry helpers,
             Dictionary<string, int> varIndexMap,
             ValWindow? varWindow,
+            ValF64[]? directArgs,
             MathCompileOptions options,
             List<CustomFunctionDescriptor> customFunctions)
         {
@@ -779,6 +811,7 @@ internal static class MathIrCompiler
             _helpers = helpers;
             _varIndexMap = varIndexMap;
             _varWindow = varWindow;
+            _directArgs = directArgs;
             _varWindowBaseOffset = 0;
             _options = options;
             _customFunctions = customFunctions;
@@ -901,6 +934,11 @@ internal static class MathIrCompiler
         private ValF64 EmitVariable(VariableNode v)
         {
             int idx = _varIndexMap[v.Name];
+            if (_directArgs is not null)
+            {
+                return _directArgs[idx];
+            }
+
             return _varWindow is { } win
                 ? _fn.WindowLoadF64(win, _varWindowBaseOffset + idx * sizeof(double))
                 : _fn.ArgF64(idx);

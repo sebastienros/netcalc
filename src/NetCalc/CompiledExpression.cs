@@ -35,6 +35,8 @@ public sealed class CompiledExpression : IDisposable
     private readonly CalcValueKind _fastResultKind;
     private readonly DynamicModuleState? _dynamicModuleState;
     private readonly MathCompileOptions _compileOptions;
+    private readonly bool _mayTierUpToSimdBatch;
+    private readonly OptimizationLevel _tierTargetLevel;
 
     private CompiledExpression? _dynamicFallback;
     private BatchKernel? _batchKernel;
@@ -54,7 +56,9 @@ public sealed class CompiledExpression : IDisposable
         bool isDynamic,
         CalcValueKind fastResultKind,
         DynamicModuleState? dynamicModuleState,
-        MathCompileOptions compileOptions)
+        MathCompileOptions compileOptions,
+        bool mayTierUpToSimdBatch = false,
+        OptimizationLevel tierTargetLevel = OptimizationLevel.O1)
     {
         ExpressionText = expressionText;
         _module = module;
@@ -70,6 +74,8 @@ public sealed class CompiledExpression : IDisposable
         _fastResultKind = fastResultKind;
         _dynamicModuleState = dynamicModuleState;
         _compileOptions = compileOptions;
+        _mayTierUpToSimdBatch = mayTierUpToSimdBatch;
+        _tierTargetLevel = tierTargetLevel;
     }
 
     /// <summary>The original expression text that was parsed and compiled.</summary>
@@ -84,11 +90,54 @@ public sealed class CompiledExpression : IDisposable
     /// <summary>Size of the emitted native machine code in bytes (0 when running on the IR interpreter).</summary>
     public int MachineCodeBytes => _module.MachineCodeBytes;
 
+    /// <summary>Current MicroJit optimization level active for this expression (advances automatically under tiered compilation).</summary>
+    public OptimizationLevel CurrentOptimizationLevel => _evalFn.CurrentOptimizationLevel;
+
+    /// <summary>Indicates whether an auto-vectorized native SIMD batch kernel is currently compiled for this expression.</summary>
+    public bool HasSimdBatchKernel => !_isDynamic && _evalFn.HasSimdBatchKernel;
+
+    /// <summary>
+    /// Indicates whether this expression already has, or can lazily compile on first <c>EvaluateBatch</c> call,
+    /// an auto-vectorized native SIMD batch kernel.
+    /// </summary>
+    public bool CanCompileSimdBatchKernel => !_isDynamic && _evalFn.CanCompileSimdBatchKernel;
+
     /// <summary>Indicates whether this expression compiled using the dynamic <see cref="CalcValue"/> pipeline.</summary>
     public bool IsDynamic => _isDynamic;
 
     /// <summary>Indicates whether the expression's native compiled assets have been disposed.</summary>
     public bool IsDisposed => _module.IsDisposed;
+
+    /// <summary>
+    /// Waits for any in-flight background tiered compilation promotions associated with this expression to complete.
+    /// Useful in benchmarks and tests to deterministically observe steady-state optimized tiers.
+    /// </summary>
+    public Task WaitForPendingTierUpsAsync(CancellationToken cancellationToken = default)
+    {
+        var mainTask = _module.WaitForPendingTierUpsAsync(cancellationToken);
+        var dyn = Volatile.Read(ref _dynamicFallback);
+        var bk = Volatile.Read(ref _batchKernel);
+        var ip = Volatile.Read(ref _inPlaceBatchKernel);
+        if (dyn is null && bk is null && ip is null)
+        {
+            return mainTask;
+        }
+
+        return WaitAllPendingTierUpsAsync(mainTask, dyn, bk, ip, cancellationToken);
+    }
+
+    private static async Task WaitAllPendingTierUpsAsync(
+        Task mainTask,
+        CompiledExpression? dyn,
+        BatchKernel? bk,
+        BatchKernel? ip,
+        CancellationToken cancellationToken)
+    {
+        await mainTask.ConfigureAwait(false);
+        if (dyn is not null) await dyn.WaitForPendingTierUpsAsync(cancellationToken).ConfigureAwait(false);
+        if (bk is not null) await bk.Module.WaitForPendingTierUpsAsync(cancellationToken).ConfigureAwait(false);
+        if (ip is not null) await ip.Module.WaitForPendingTierUpsAsync(cancellationToken).ConfigureAwait(false);
+    }
 
     /// <summary>
     /// Gets the positional slot index for a variable name, or <c>-1</c> if the variable is not referenced.
@@ -462,7 +511,7 @@ public sealed class CompiledExpression : IDisposable
             throw new ArgumentException($"Output span length ({results.Length}) must be at least input length ({x.Length}).", nameof(results));
         if (x.IsEmpty) return;
 
-        if (_evalFn.HasSimdBatchKernel && customFunctions is null && !_usesVariadicScratchStack)
+        if (ShouldUseEvalFnSimdBatch(customFunctions))
         {
             _evalFn.InvokeBatch(x, results[..x.Length]);
             return;
@@ -489,7 +538,7 @@ public sealed class CompiledExpression : IDisposable
             throw new ArgumentException($"Output span length ({results.Length}) must be at least input length ({count}).", nameof(results));
         if (count == 0) return;
 
-        if (_evalFn.HasSimdBatchKernel && customFunctions is null && !_usesVariadicScratchStack)
+        if (ShouldUseEvalFnSimdBatch(customFunctions))
         {
             _evalFn.InvokeBatch(x, y, results[..count]);
             return;
@@ -534,7 +583,7 @@ public sealed class CompiledExpression : IDisposable
             throw new ArgumentException($"Output span length ({results.Length}) must be at least input length ({count}).", nameof(results));
         if (count == 0) return;
 
-        if (_evalFn.HasSimdBatchKernel && customFunctions is null && !_usesVariadicScratchStack)
+        if (ShouldUseEvalFnSimdBatch(customFunctions))
         {
             _evalFn.InvokeBatch(x, y, z, results[..count]);
             return;
@@ -582,7 +631,7 @@ public sealed class CompiledExpression : IDisposable
             throw new ArgumentException($"Output span length ({results.Length}) must be at least input length ({count}).", nameof(results));
         if (count == 0) return;
 
-        if (_evalFn.HasSimdBatchKernel && customFunctions is null && !_usesVariadicScratchStack)
+        if (ShouldUseEvalFnSimdBatch(customFunctions))
         {
             _evalFn.InvokeBatch(x, y, z, w, results[..count]);
             return;
@@ -643,7 +692,7 @@ public sealed class CompiledExpression : IDisposable
         if (rows.Length < required)
             throw new ArgumentException($"Interleaved input span length ({rows.Length}) must be at least {results.Length} * {k} = {required}.", nameof(rows));
 
-        if (_evalFn.HasSimdBatchKernel && customFunctions is null && !_usesVariadicScratchStack && k <= 4)
+        if (k <= 4 && ShouldUseEvalFnSimdBatch(customFunctions))
         {
             InvokeBatchRowsViaSimd(rows, results, k);
             return;
@@ -740,7 +789,7 @@ public sealed class CompiledExpression : IDisposable
         EnsureBatchEligible(expectedVariables: 1);
         if (values.IsEmpty) return;
 
-        if (_evalFn.HasSimdBatchKernel && customFunctions is null && !_usesVariadicScratchStack)
+        if (ShouldUseEvalFnSimdBatch(customFunctions))
         {
             _evalFn.InvokeBatch(values, values);
             return;
@@ -777,6 +826,19 @@ public sealed class CompiledExpression : IDisposable
         Interlocked.Exchange(ref _dynamicFallback, null)?.Dispose();
         Interlocked.Exchange(ref _batchKernel, null)?.Dispose();
         Interlocked.Exchange(ref _inPlaceBatchKernel, null)?.Dispose();
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool ShouldUseEvalFnSimdBatch(IReadOnlyDictionary<string, MathArgument>? customFunctions)
+    {
+        if (customFunctions is not null || _usesVariadicScratchStack)
+            return false;
+
+        if (_evalFn.CanCompileSimdBatchKernel)
+            return true;
+
+        return _mayTierUpToSimdBatch
+            && _evalFn.CurrentOptimizationLevel != _tierTargetLevel;
     }
 
     private void EnsureBatchEligible(int expectedVariables)
@@ -1174,6 +1236,15 @@ public ref struct MathEvaluationSession
         _usesVariadicScratchStack = usesVariadicScratchStack;
         _fastResultKind = fastResultKind;
     }
+
+    /// <summary>Current MicroJit optimization level active for this session's compiled expression.</summary>
+    public readonly OptimizationLevel CurrentOptimizationLevel => _session.CurrentOptimizationLevel;
+
+    /// <summary>Indicates whether a native SIMD batch kernel is currently compiled for this session's expression.</summary>
+    public readonly bool HasSimdBatchKernel => _session.HasSimdBatchKernel;
+
+    /// <summary>Indicates whether a native SIMD batch kernel is compiled or eligible for lazy compilation.</summary>
+    public readonly bool CanCompileSimdBatchKernel => _session.CanCompileSimdBatchKernel;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public double Evaluate()
