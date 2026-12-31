@@ -259,4 +259,53 @@ public sealed class TieredOptimizationTests
         Assert.Equal(OptimizationLevel.O3, expr.CurrentOptimizationLevel);
         Assert.True(expr.HasSimdBatchKernel); // Eager at O3!
     }
+
+    [Fact]
+    public async Task ConcurrentInterpreterToO2_WithRetainIrFalse_NeverRacesDuringBackgroundReclamation()
+    {
+        if (!JitCompiler.IsNativeJitSupported) return;
+
+        // Exercises MicroJit 0.4.1's InterpretedIr dispatch-slot snapshot fix under concurrent
+        // Interpreter -> O2 background tier-up with RetainIr = false.
+        for (int round = 0; round < 12; round++)
+        {
+            using var expr = MathEngine.Compile("if(x > 10, x * y * 0.85, x * y) + sqrt(z)", new MathCompileOptions
+            {
+                ParameterNames = ["x", "y", "z"],
+                RetainIr = false,
+                Tiering = new TieringOptions
+                {
+                    Enabled = true,
+                    InitialTier = ExecutionTier.Interpreter,
+                    LoopInitialTier = ExecutionTier.Interpreter,
+                    TargetOptimization = OptimizationOptions.O2,
+                    HotThreshold = 4,
+                    BackgroundCompilation = true,
+                },
+            });
+
+            var tasks = new Task[4];
+            for (int t = 0; t < tasks.Length; t++)
+            {
+                int worker = t;
+                tasks[t] = Task.Run(() =>
+                {
+                    using var session = expr.CreateSession();
+                    for (int i = 0; i < 64; i++)
+                    {
+                        double x = (i + worker) % 20;
+                        double y = 3.5;
+                        double z = 16.0;
+                        double expected = (x > 10 ? x * y * 0.85 : x * y) + Math.Sqrt(z);
+                        Assert.Equal(expected, session.Evaluate(x, y, z), Tol);
+                        Assert.Equal(expected, expr.Evaluate(x, y, z), Tol);
+                    }
+                }, TestContext.Current.CancellationToken);
+            }
+
+            await Task.WhenAll(tasks);
+            await expr.WaitForPendingTierUpsAsync(TestContext.Current.CancellationToken);
+            Assert.Equal(OptimizationLevel.O2, expr.CurrentOptimizationLevel);
+        }
+    }
 }
