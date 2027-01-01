@@ -113,7 +113,7 @@ double grandTotal = polyTotal.Sum(pricedLines);
 ```csharp
 using var expr = MathEngine.Compile("x * x * 3.5 + y * 2.25 - z * 0.5 + 1.0", "x", "y", "z");
 
-// Columnar SoA (zero-copy 256-bit AVX2 4xF64 SIMD: ~0.42 ns/row on CoreCLR, ~0.45 ns/row on NativeAOT)
+// Columnar SoA (zero-copy 256-bit AVX2 4xF64 SIMD: ~1.07 ns/row on CoreCLR, ~1.10 ns/row on NativeAOT)
 double[] xs = [12.5, 2.0];
 double[] ys = [4.75, 3.0];
 double[] zs = [16.0, 4.0];
@@ -129,7 +129,7 @@ expr.EvaluateBatchRows(rows, results);
 
 ## Benchmarks
 
-CoreCLR vs. NativeAOT baseline tables (Sections 1–3) were measured with `BenchmarkDotNet v0.16.0-preview.2` on Linux Ubuntu 24.04 x64 (`Intel Xeon Platinum 8581C 2.10GHz`, `x86-64-v4`, `.NET SDK 11.0.101`, `.NET 10.0.16`), comparing `.NET 10.0` (CoreCLR RyuJIT) and `NativeAOT 10.0` (`PublishAot=true`, `IsDynamicCodeSupported=False`) against `NCalc` (`NCalcSync 7.7.0` + `NCalc.LambdaCompilation 7.7.0`), `MathEvaluator 4.0.1`, `DynamicExpresso.Core 2.19.6`, `Jace 1.0.0`, and `Flee 2.0.0`. Section 4 compares `MicroJit 0.4.1` vs. `MicroJit 0.4.2` interoperability improvements measured side-by-side on the same Linux Ubuntu 24.04 x64 host (`Intel Xeon 2.30GHz`, `x86-64-v3`, `.NET 10.0.16`).
+All benchmarks were measured with `BenchmarkDotNet v0.16.0-preview.2` (`ShortRun`: 3 warmup, 8 iterations) on Linux Ubuntu 24.04 x64 (`Intel Xeon CPU 2.30GHz`, `x86-64-v3`, `.NET SDK 11.0.101`, `.NET 10.0.16`, `MicroJit 0.4.2`), comparing `.NET 10.0` (CoreCLR RyuJIT) and `NativeAOT 10.0` (`PublishAot=true`, `IsDynamicCodeSupported=False`) against `NCalc` (`NCalcSync 7.7.0` + `NCalc.LambdaCompilation 7.7.0`), `MathEvaluator 4.0.1`, `DynamicExpresso.Core 2.19.6`, `Jace 1.0.0`, and `Flee 2.0.0`.
 
 ### 1. Single Usage (Not Cached)
 
@@ -137,14 +137,14 @@ Unique expression per call: `(a * b + c) / (a - b) * 2.5 - c / (b + 0.75) + <uni
 
 | Engine | CoreCLR | CoreCLR Alloc | NativeAOT | NativeAOT Alloc |
 |---|---:|---:|---:|---:|
-| **NetCalc** | **0.80 µs** | **384 B** | **1.30 µs** | **384 B** |
-| MathEvaluator (Interpreted) | 0.85 µs | 952 B | 1.21 µs | 952 B |
-| NCalc (Interpreted) | 4.31 µs | 2,000 B | 4.80 µs | 2,000 B |
-| Jace (Interpreted) | 15.86 µs | 23.09 KB | 259.90 µs | 235.81 KB |
-| DynamicExpresso | 187.08 µs | 197.37 KB | 85.56 µs | 75.28 KB |
-| Flee | 3,916.45 µs¹ | 553.89 KB | Not supported² | — |
+| MathEvaluator (Interpreted) | 1.99 µs | 952 B | 2.25 µs | 952 B |
+| **NetCalc** | **2.04 µs** | **384 B** | **2.98 µs** | **384 B** |
+| NCalc (Interpreted) | 14.27 µs | 2,000 B | 16.30 µs | 2,000 B |
+| Jace (Interpreted) | 32.33 µs | 23.10 KB | 545.83 µs | 235.86 KB |
+| DynamicExpresso | 435.67 µs | 197.52 KB | 188.81 µs | 75.30 KB |
+| Flee | 6,266.86 µs¹ | 553.99 KB | Not supported² | — |
 
-> ¹ Measured on the polynomial cold-compile benchmark (`x * x * 3.5 + y * 2.25 - z * 0.5 + 1.0`), where `NetCalc` cold compile + evaluate takes **6.57 µs** (`6.65 KB`, with lazy SIMD batch codegen and `O1 → O2` adaptive tiering, vs. `MathEvaluator.Compile` 57.16 µs, `NCalc.ToLambda` 64.71 µs, `DynamicExpresso` 163.33 µs, `Jace` 1,286.01 µs, `Flee` 3,916.45 µs).
+> ¹ Measured on the polynomial cold-compile benchmark (`x * x * 3.5 + y * 2.25 - z * 0.5 + 1.0`), where `NetCalc` cold compile + evaluate takes **14.53 µs** (`6.98 KB`, with lazy SIMD batch codegen and `O1 → O2` adaptive tiering, vs. `NCalc.ToLambda` 148.26 µs, `MathEvaluator.Compile` 151.69 µs, `DynamicExpresso` 346.86 µs, `Jace` 1,834.57 µs, `Flee` 6,266.86 µs).
 > ² Throws `NotSupportedException` under NativeAOT (`GenericVariable<double>` missing native code/metadata).
 
 ### 2. Cached Usage (Steady-State Scalar)
@@ -153,17 +153,17 @@ Compiled/prepared once, evaluated in a tight loop (`x * x * 3.5 + y * 2.25 - z *
 
 | Engine | CoreCLR | CoreCLR Alloc | NativeAOT | NativeAOT Alloc |
 |---|---:|---:|---:|---:|
-| **NetCalc** | **2.63 ns** | **0 B** | **3.30 ns** | **0 B** |
-| MathEvaluator (Compiled) | 2.02 ns | 0 B | Not supported⁴ | — |
-| DynamicExpresso (Compiled) | 2.41 ns | 0 B | 217.27 ns³ | 440 B |
-| NCalc (ToLambda) | 2.46 ns | 0 B | Not supported⁵ | — |
-| Flee (Compiled) | 68.78 ns | 0 B | Not supported² | — |
-| Jace (Compiled) | 223.81 ns | 624 B | 664.38 ns³ | 1,216 B |
-| Jace (Interpreted) | 266.09 ns | 584 B | 278.76 ns | 584 B |
-| NCalc (Interpreted) | 359.11 ns | 224 B | 374.26 ns | 224 B |
-| MathEvaluator (Interpreted) | 625.62 ns | 840 B | 911.30 ns | 840 B |
+| NCalc (ToLambda) | 3.56 ns | 0 B | Not supported⁵ | — |
+| DynamicExpresso (Compiled) | 3.60 ns | 0 B | 381.08 ns³ | 440 B |
+| MathEvaluator (Compiled) | 4.07 ns | 0 B | Not supported⁴ | — |
+| **NetCalc** | **4.48 ns** | **0 B** | **6.37 ns** | **0 B** |
+| Flee (Compiled) | 128.05 ns | 0 B | Not supported² | — |
+| Jace (Compiled) | 447.76 ns | 624 B | 1,369.03 ns³ | 1,216 B |
+| Jace (Interpreted) | 493.04 ns | 584 B | 581.80 ns | 584 B |
+| NCalc (Interpreted) | 848.49 ns | 224 B | 814.36 ns | 224 B |
+| MathEvaluator (Interpreted) | 1,653.62 ns | 896 B | 1,773.88 ns | 840 B |
 
-> ³ `System.Linq.Expressions.Expression.Compile()` silently degrades to the `LightLambda` interpreter under NativeAOT (~90–130× slowdown with per-call allocations).
+> ³ `System.Linq.Expressions.Expression.Compile()` silently degrades to the `LightLambda` interpreter under NativeAOT (~100× slowdown with per-call allocations).
 > ⁴ Throws `MathExpressionException` (*"Dynamic compilation is not supported in this runtime (e.g. NativeAOT)"*).
 > ⁵ `NCalc.LambdaCompilation` marks `<IsAotCompatible>false</IsAotCompatible>` and defaults to `FastExpressionCompiler` (`DynamicMethod`). Enabling `AppContext.SetSwitch("NCalc.UseSystemLinqCompiler", true)` and rooting context getters falls back to `LightLambda` interpretation.
 
@@ -173,20 +173,18 @@ Compiled/prepared once, evaluated in a tight loop (`x * x * 3.5 + y * 2.25 - z *
 
 | Engine | CoreCLR | CoreCLR Alloc | NativeAOT | NativeAOT Alloc |
 |---|---:|---:|---:|---:|
-| **NetCalc (Batch)** | **0.42 ns** | **0 B** | **0.45 ns** | **0 B** |
-| MathEvaluator (Compiled) | 1.49 ns | 0 B | Not supported⁴ | — |
-| DynamicExpresso (Compiled) | 1.57 ns | 0 B | 210.15 ns³ | 440 B |
-| **NetCalc (BatchRows)** | **1.88 ns** | **0 B** | **1.58 ns** | **0 B** |
-| NCalc (ToLambda) | 1.92 ns | 0 B | Not supported⁵ | — |
-| Flee (Compiled) | 112.59 ns | 72 B | Not supported² | — |
-| Jace (Compiled) | 227.96 ns | 624 B | 607.25 ns³ | 1,216 B |
-| Jace (Interpreted) | 270.11 ns | 584 B | 300.65 ns | 584 B |
-| NCalc (Interpreted) | 452.92 ns | 296 B | 454.99 ns | 296 B |
-| MathEvaluator (Interpreted) | 687.54 ns | 840 B | 817.32 ns | 840 B |
+| **NetCalc (Batch)** | **1.07 ns** | **0 B** | **1.10 ns** | **0 B** |
+| MathEvaluator (Compiled) | 2.73 ns | 0 B | Not supported⁴ | — |
+| DynamicExpresso (Compiled) | 3.05 ns | 0 B | 623.64 ns³ | 440 B |
+| NCalc (ToLambda) | 3.16 ns | 0 B | Not supported⁵ | — |
+| **NetCalc (BatchRows)** | **5.28 ns** | **0 B** | **4.46 ns** | **0 B** |
+| Flee (Compiled) | 232.61 ns | 72 B | Not supported² | — |
+| Jace (Compiled) | 439.74 ns | 624 B | 1,374.13 ns³ | 1,216 B |
+| Jace (Interpreted) | 481.38 ns | 584 B | 610.02 ns | 584 B |
+| NCalc (Interpreted) | 929.68 ns | 296 B | 898.03 ns | 296 B |
+| MathEvaluator (Interpreted) | 1,528.07 ns | 840 B | 1,712.86 ns | 840 B |
 
 ### 4. MicroJit `0.4.2` Interoperability & Tier-1 Business Rule Improvements
-
-Measured on Linux Ubuntu 24.04 x64 (`Intel Xeon 2.30GHz`, `x86-64-v3`, `.NET 10.0.16`, `MicroJit 0.4.1 → 0.4.2`, `BenchmarkDotNet` ShortRun).
 
 | Workload | Before (`0.4.1` / Legacy) | After (`0.4.2`) | Speedup | Reference Competitors |
 |---|---:|---:|---:|---|
