@@ -49,33 +49,53 @@ public static partial class MathExpressionParser
                 return result;
             });
 
-        // Left-factored identifier: function call `name(args)`, literal keyword (`true`/`false`/`null`), or variable.
+        var memberChain = ZeroOrMany(Terms.Char('.').SkipAnd(Terms.Identifier()));
+
+        // Left-factored identifier: function call `name(args)`, literal keyword (`true`/`false`/`null`),
+        // variable, or member access chain (`customer.name`, `order.bounds.width`).
         var identifierOrCall = Terms.Identifier()
             .And(Optional(callArguments))
+            .And(memberChain)
             .Then(static pair =>
             {
                 string name = pair.Item1.ToString();
+                var members = pair.Item3;
+                MathNode node;
+
                 if (pair.Item2.HasValue)
                 {
-                    return (MathNode)new CallNode(name, pair.Item2.Value);
+                    node = new CallNode(name, pair.Item2.Value);
                 }
-
-                if (name.Equals("true", StringComparison.OrdinalIgnoreCase))
+                else if (members.Count == 0)
                 {
-                    return BooleanLiteralNode.True;
-                }
+                    if (name.Equals("true", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return BooleanLiteralNode.True;
+                    }
 
-                if (name.Equals("false", StringComparison.OrdinalIgnoreCase))
+                    if (name.Equals("false", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return BooleanLiteralNode.False;
+                    }
+
+                    if (name.Equals("null", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return NullLiteralNode.Instance;
+                    }
+
+                    return (MathNode)new VariableNode(name);
+                }
+                else
                 {
-                    return BooleanLiteralNode.False;
+                    node = new VariableNode(name);
                 }
 
-                if (name.Equals("null", StringComparison.OrdinalIgnoreCase))
+                for (int i = 0; i < members.Count; i++)
                 {
-                    return NullLiteralNode.Instance;
+                    node = new MemberAccessNode(node, members[i].ToString());
                 }
 
-                return (MathNode)new VariableNode(name);
+                return node;
             });
 
         var grouped = Between(Terms.Char('('), expression, Terms.Char(')'));

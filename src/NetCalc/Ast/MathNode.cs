@@ -98,3 +98,27 @@ public sealed class CallNode(string name, MathNode[] arguments) : MathNode
     public string Name { get; } = name;
     public MathNode[] Arguments { get; } = arguments;
 }
+
+public sealed class MemberAccessNode(MathNode target, string memberName) : MathNode
+{
+    public MathNode Target { get; } = target;
+    public string MemberName { get; } = memberName;
+
+    internal bool TryGetDottedPath(out string path)
+    {
+        if (Target is VariableNode v)
+        {
+            path = string.Concat(v.Name, ".", MemberName);
+            return true;
+        }
+
+        if (Target is MemberAccessNode nested && nested.TryGetDottedPath(out var prefix))
+        {
+            path = string.Concat(prefix, ".", MemberName);
+            return true;
+        }
+
+        path = string.Empty;
+        return false;
+    }
+}

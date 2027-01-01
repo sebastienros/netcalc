@@ -159,7 +159,50 @@ public static class BenchmarkProgram
             batch.Cleanup();
         }
 
-        Console.WriteLine("Parity verified across all engines, math formulas, Tier-1 rules, one-shot, and batch benchmarks!");
+        var interopRule = new InteropBusinessRuleBenchmarks();
+        interopRule.Setup();
+        int expectedInteropRule = interopRule.CSharp_DirectLoop();
+        AssertEqual("InteropRule", "NetCalc_ObjectCountMatches", expectedInteropRule, interopRule.NetCalc_ObjectCountMatches());
+        AssertEqual("InteropRule", "NetCalc_ObjectBatchBool", expectedInteropRule, interopRule.NetCalc_ObjectBatchBool());
+        AssertEqual("InteropRule", "NetCalc_TypedClassSession", expectedInteropRule, interopRule.NetCalc_TypedClassSession());
+        AssertEqual("InteropRule", "NetCalc_TypedClassSingle", expectedInteropRule, interopRule.NetCalc_TypedClassSingle());
+        AssertEqual("InteropRule", "NetCalc_DynamicBoundLoop", expectedInteropRule, interopRule.NetCalc_DynamicBoundLoop());
+        AssertEqual("InteropRule", "DynamicExpresso_ObjectLoop", expectedInteropRule, interopRule.DynamicExpresso_ObjectLoop());
+        AssertEqual("InteropRule", "Flee_ObjectLoop", expectedInteropRule, interopRule.Flee_ObjectLoop());
+        interopRule.Cleanup();
+
+        var interopStruct = new InteropStructBatchBenchmarks();
+        interopStruct.Setup();
+        double expectedStructSum = interopStruct.CSharp_DirectLoop();
+        AssertClose("InteropStruct", "NetCalc_StructSum", expectedStructSum, interopStruct.NetCalc_StructSum());
+        AssertClose("InteropStruct", "NetCalc_StructSession", expectedStructSum, interopStruct.NetCalc_StructSession());
+        AssertClose("InteropStruct", "DynamicExpresso_StructLoop", expectedStructSum, interopStruct.DynamicExpresso_StructLoop());
+        AssertClose("InteropStruct", "NetCalc_StructBatch vs Legacy", interopStruct.NetCalc_LegacyFlattenAndBatchRows(), interopStruct.NetCalc_StructBatch());
+        interopStruct.Cleanup();
+
+        var interopGdv = new InteropPolymorphicGdvBenchmarks();
+        foreach (var dist in new[] { "Monomorphic", "Bimorphic", "Megamorphic" })
+        {
+            interopGdv.Distribution = dist;
+            interopGdv.Setup();
+            double expectedGdv = interopGdv.CSharp_InterfaceVirtualLoop();
+            AssertClose($"InteropGdv/{dist}", "NetCalc_GdvSum", expectedGdv, interopGdv.NetCalc_GdvSum());
+            AssertClose($"InteropGdv/{dist}", "DynamicExpresso_InterfaceLoop", expectedGdv, interopGdv.DynamicExpresso_InterfaceLoop());
+            _ = interopGdv.NetCalc_GdvBatch();
+            interopGdv.Cleanup();
+        }
+
+        var interopP4 = new InteropPhase4Benchmarks();
+        interopP4.Setup();
+        AssertClose("InteropP4", "EmbeddedStruct", interopP4.CSharp_EmbeddedStructLoop(), interopP4.NetCalc_EmbeddedStructBatch());
+        string? expectedStr = interopP4.CSharp_StringBatchLoop();
+        if (expectedStr != interopP4.NetCalc_WriteBarrierStringBatch() || expectedStr != interopP4.DynamicExpresso_StringBatchLoop())
+        {
+            throw new InvalidOperationException($"Parity mismatch in InteropP4/StringBatch.");
+        }
+        interopP4.Cleanup();
+
+        Console.WriteLine("Parity verified across all engines, math formulas, Tier-1 rules, one-shot, batch, and MicroJit 0.4.2 interop benchmarks!");
     }
 
     private static void AssertClose(string scenario, string name, double expected, double actual)

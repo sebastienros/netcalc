@@ -128,6 +128,7 @@ public readonly struct CalcValue : IEquatable<CalcValue>
 
     internal long RawBits => _bits;
     internal string? RawString => _string;
+    internal static CalcValue FromRaw(CalcValueKind kind, long bits, string? str) => new(kind, bits, str);
 
     /// <summary>Converts this value to its invariant string representation (used by <c>string(x)</c>).</summary>
     public string ToInvariantString() => Kind switch

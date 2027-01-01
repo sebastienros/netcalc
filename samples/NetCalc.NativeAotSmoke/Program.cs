@@ -90,6 +90,116 @@ using (var discount = MathEngine.Compile("if(x > 10, x * y * 0.85, x * y) + z * 
     AssertClose("TieredDiscount[20]", 20.0 * 2.0 * 0.85 + 1.0, res[20]);
 }
 
+// 8. MicroJit 0.4.2 Phase 1: Unmanaged struct + nested struct + span batch
+{
+    var dimSchema = MathModelSchema.ForStruct<AotDim>()
+        .Field("w", (ref AotDim d) => ref d.W)
+        .Field("h", (ref AotDim d) => ref d.H);
+    var lineSchema = MathModelSchema.ForStruct<AotLineStruct>()
+        .Field("price", (ref AotLineStruct l) => ref l.Price)
+        .Field("qty", (ref AotLineStruct l) => ref l.Qty)
+        .StructField("dim", (ref AotLineStruct l) => ref l.Dim, dimSchema);
+
+    using var structExpr = MathEngine.Compile("price * qty + dim.w * dim.h", lineSchema);
+    var rows = new AotLineStruct[8];
+    for (int i = 0; i < rows.Length; i++)
+    {
+        rows[i] = new AotLineStruct { Price = 10.0 + i, Qty = 2, Dim = new AotDim { W = 3.0, H = 4.0 } };
+    }
+    var outVals = new double[rows.Length];
+    structExpr.EvaluateBatch(rows, outVals);
+    AssertClose("Phase1StructSingle", 10.0 * 2 + 12.0, structExpr.Evaluate(in rows[0]));
+    AssertClose("Phase1StructBatch[7]", 17.0 * 2 + 12.0, outVals[7]);
+}
+
+// 9. MicroJit 0.4.2 Phases 2 & 4: Managed class, strings, DateTime?, embedded struct-in-class, and GC write-barrier string batch
+{
+    var dimSchema = MathModelSchema.ForStruct<AotDim>()
+        .Field("w", (ref AotDim d) => ref d.W)
+        .Field("h", (ref AotDim d) => ref d.H);
+    var orderSchema = MathModelSchema.ForClass<AotOrder>()
+        .Field("isCancelled", (AotOrder o) => ref o.IsCancelled)
+        .Field("tier", (AotOrder o) => ref o.Tier)
+        .Field("email", (AotOrder o) => ref o.Email)
+        .Field("createdAt", (AotOrder o) => ref o.CreatedAt)
+        .Field("expiresAt", (AotOrder o) => ref o.ExpiresAt)
+        .StructField("bounds", (AotOrder o) => ref o.Bounds, dimSchema);
+
+    using var objRule = MathEngine.Compile(
+        "!isCancelled and (tier == 'gold' or tier == 'platinum') and startsWith(toLower(email), 'vip') and (expiresAt ?? date('2099-01-01')) > createdAt + duration('30d')",
+        orderSchema);
+    using var objArea = MathEngine.Compile("bounds.w * bounds.h", orderSchema);
+    using var objLabel = MathEngine.Compile("tier == 'gold' ? 'VIP_GOLD' : 'STD'", orderSchema);
+
+    var orders = new[]
+    {
+        new AotOrder
+        {
+            IsCancelled = false,
+            Tier = "gold",
+            Email = "VIP.Aot@example.com",
+            CreatedAt = new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc),
+            ExpiresAt = null,
+            Bounds = new AotDim { W = 5.0, H = 6.0 },
+        },
+        new AotOrder
+        {
+            IsCancelled = false,
+            Tier = "silver",
+            Email = "regular@example.com",
+            CreatedAt = new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc),
+            ExpiresAt = null,
+            Bounds = new AotDim { W = 2.0, H = 3.0 },
+        },
+    };
+
+    if (!objRule.EvaluateBoolean(orders[0]) || objRule.EvaluateBoolean(orders[1]))
+        throw new InvalidOperationException("Phase 2 class business rule check failed in NativeAOT.");
+    AssertClose("Phase4EmbeddedStruct", 30.0, objArea.Evaluate(orders[0]));
+
+    var labels = new string?[2];
+    objLabel.EvaluateBatchStrings(orders, labels);
+    if (labels[0] != "VIP_GOLD" || labels[1] != "STD")
+        throw new InvalidOperationException($"Phase 4 write-barrier string batch failed: [{labels[0]}, {labels[1]}].");
+}
+
+// 10. MicroJit 0.4.2 Phase 3: Polymorphic GDV + Tiered Inline Cache Specialization & Deopt in NativeAOT
+{
+    var stdSchema = MathModelSchema.ForClass<AotStdLine>()
+        .Field("price", (AotStdLine l) => ref l.Price)
+        .Field("qty", (AotStdLine l) => ref l.Qty)
+        .Constant("discount", 0.0);
+    var vipSchema = MathModelSchema.ForClass<AotVipLine>()
+        .Field("price", (AotVipLine l) => ref l.Price)
+        .Field("qty", (AotVipLine l) => ref l.Qty)
+        .Field("discount", (AotVipLine l) => ref l.Discount);
+
+    var polySchema = MathModelSchema.ForPolymorphic<IAotLine>()
+        .Variant(stdSchema)
+        .Variant(vipSchema);
+
+    using var polyExpr = MathEngine.Compile("price * qty * (1 - discount)", polySchema, new MathCompileOptions
+    {
+        Tiering = TieringOptions.Default with
+        {
+            InitialTier = ExecutionTier.O0,
+            HotThreshold = 16,
+            DeoptMissThreshold = 4,
+            BackgroundCompilation = false,
+            EnableInlineCacheSpecialization = true,
+        },
+    });
+
+    var std = new AotStdLine { Price = 20.0, Qty = 5 };
+    var vip = new AotVipLine { Price = 20.0, Qty = 5, Discount = 0.25 };
+
+    for (int i = 0; i < 32; i++) AssertClose("Phase3PolyMono", 100.0, polyExpr.Evaluate(std));
+    for (int i = 0; i < 16; i++) AssertClose("Phase3PolyBi", 75.0, polyExpr.Evaluate(vip));
+
+    if (polyExpr.DeoptCount < 1)
+        throw new InvalidOperationException($"Expected Phase 3 GDV inline-cache deopt >= 1 in NativeAOT, got {polyExpr.DeoptCount}.");
+}
+
 Console.WriteLine("All NetCalc NativeAOT smoke checks PASSED!");
 
 static void AssertClose(string name, double expected, double actual)
@@ -97,3 +207,18 @@ static void AssertClose(string name, double expected, double actual)
     if (Math.Abs(expected - actual) > 1e-9)
         throw new InvalidOperationException($"Smoke check '{name}' failed: expected {expected}, got {actual}.");
 }
+
+struct AotDim { public double W; public double H; }
+struct AotLineStruct { public double Price; public int Qty; public AotDim Dim; }
+sealed class AotOrder
+{
+    public bool IsCancelled;
+    public string Tier = string.Empty;
+    public string Email = string.Empty;
+    public DateTime CreatedAt;
+    public DateTime? ExpiresAt;
+    public AotDim Bounds;
+}
+interface IAotLine { }
+sealed class AotStdLine : IAotLine { public double Price; public int Qty; }
+sealed class AotVipLine : IAotLine { public int Qty; public double Price; public double Discount; }

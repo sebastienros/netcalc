@@ -11,6 +11,7 @@
         - /netcalc/guide/variables-and-functions/
     - label: Performance & Runtime
       items:
+        - /netcalc/guide/typed-models-and-interop/
         - /netcalc/guide/batch-and-sessions/
         - /netcalc/guide/architecture-and-nativeaot/
 

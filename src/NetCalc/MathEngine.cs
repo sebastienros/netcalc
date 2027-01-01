@@ -42,6 +42,39 @@ public static class MathEngine
     }
 
     /// <summary>
+    /// Parses and compiles an expression directly against an unmanaged struct schema
+    /// (<see cref="MathStructModelSchema{TStruct}"/>) using MicroJit 0.4.2 Phase 1 direct struct/span accessors.
+    /// </summary>
+    public static CompiledStructExpression<TStruct> Compile<TStruct>(
+        string expression,
+        MathStructModelSchema<TStruct> schema,
+        MathCompileOptions? options = null)
+        where TStruct : unmanaged
+    {
+        ArgumentNullException.ThrowIfNull(expression);
+        ArgumentNullException.ThrowIfNull(schema);
+        var ast = MathExpressionParser.Parse(expression);
+        return ModelIrCompiler.CompileStruct(expression, ast, schema, options ?? MathCompileOptions.Default);
+    }
+
+    /// <summary>
+    /// Parses and compiles an expression directly against a managed class, object-graph, embedded-struct,
+    /// or polymorphic interface/base schema (<see cref="MathClassModelSchema{TModel}"/>) using MicroJit 0.4.2
+    /// Phases 2–4 cooperative-GC object accessors, guarded devirtualization, and GC write-barrier object stores.
+    /// </summary>
+    public static CompiledObjectExpression<TModel> Compile<TModel>(
+        string expression,
+        MathClassModelSchema<TModel> schema,
+        MathCompileOptions? options = null)
+        where TModel : class
+    {
+        ArgumentNullException.ThrowIfNull(expression);
+        ArgumentNullException.ThrowIfNull(schema);
+        var ast = MathExpressionParser.Parse(expression);
+        return ModelIrCompiler.CompileObject(expression, ast, schema, options ?? MathCompileOptions.Default);
+    }
+
+    /// <summary>
     /// One-shot evaluate to <see cref="double"/> using the zero-AST source-generated Parlot direct evaluator,
     /// falling back automatically to the full Tier-1 MicroJit compiler for short-circuiting or dynamic expressions.
     /// </summary>

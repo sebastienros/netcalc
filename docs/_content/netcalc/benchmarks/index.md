@@ -1,9 +1,9 @@
 ---
 title: Benchmarks
-description: CoreCLR vs. NativeAOT benchmarks comparing NetCalc (MicroJit 0.4.1) against NCalc, MathEvaluator, DynamicExpresso, Jace, and Flee.
+description: CoreCLR vs. NativeAOT benchmarks comparing NetCalc (MicroJit 0.4.2) against NCalc, MathEvaluator, DynamicExpresso, Jace, and Flee.
 ---
 
-All benchmarks were executed with `BenchmarkDotNet v0.16.0-preview.2` on Linux Ubuntu 24.04 x64 (`Intel Xeon Platinum 8581C 2.10GHz`, `x86-64-v4`, `.NET SDK 11.0.101`, `.NET 10.0.16`, `MicroJit 0.4.1`) across `.NET 10.0` (CoreCLR RyuJIT) and `NativeAOT 10.0` (`PublishAot=true`, `IsDynamicCodeSupported=False`), comparing against `NCalc` (`NCalcSync 7.7.0` + `NCalc.LambdaCompilation 7.7.0`), `MathEvaluator 4.0.1`, `DynamicExpresso.Core 2.19.6`, `Jace 1.0.0`, and `Flee 2.0.0`.
+Sections 1–5 were executed with `BenchmarkDotNet v0.16.0-preview.2` on Linux Ubuntu 24.04 x64 (`Intel Xeon Platinum 8581C 2.10GHz`, `x86-64-v4`, `.NET SDK 11.0.101`, `.NET 10.0.16`) across `.NET 10.0` (CoreCLR RyuJIT) and `NativeAOT 10.0` (`PublishAot=true`, `IsDynamicCodeSupported=False`), comparing against `NCalc` (`NCalcSync 7.7.0` + `NCalc.LambdaCompilation 7.7.0`), `MathEvaluator 4.0.1`, `DynamicExpresso.Core 2.19.6`, `Jace 1.0.0`, and `Flee 2.0.0`. Section 6 reports side-by-side `MicroJit 0.4.1 → 0.4.2` interoperability and cooperative-GC benchmarks on Linux Ubuntu 24.04 x64 (`Intel Xeon 2.30GHz`, `x86-64-v3`, `.NET 10.0.16`).
 
 ## 1. Single Usage (Not Cached)
 
@@ -98,3 +98,63 @@ On `DiscountIf`, `O2` if-conversion turns the conditional branch into branchless
 | `Tiered (O0 → O2)` *(default Tier-1)* | 9.61 µs (5.87 KB) | 15.17 µs (8.84 KB) | 31.82 µs (28.13 KB) |
 | `Static O2` | 7.49 µs (5.45 KB) | 12.39 µs (8.04 KB) | 50.12 µs (30.92 KB) |
 | `Static O3` | 10.52 µs (7.63 KB) | 12.24 µs (8.04 KB) | 50.91 µs (30.92 KB) |
+
+## 6. MicroJit `0.4.2` Interoperability & Cooperative Tier-1 Benchmarks
+
+Measured on Linux Ubuntu 24.04 x64 (`Intel Xeon 2.30GHz`, `x86-64-v3`, `.NET 10.0.16`, `BenchmarkDotNet` ShortRun) comparing `MicroJit 0.4.1` vs. `MicroJit 0.4.2` cooperative-GC `ObjPtr` execution and Phases 1–4 typed model compilation.
+
+### Before (`0.4.1`) vs. After (`0.4.2`) — Existing Workloads
+
+| Benchmark | `MicroJit 0.4.1` | `MicroJit 0.4.2` | Speedup | Reference Competitors |
+| --- | ---: | ---: | ---: | --- |
+| **Tier-1 Business Rule** (`BoundExpressionEvaluator`) | 873.40 ns (152 B) | **45.75 ns (0 B)** | **19.1×** | `DynamicExpresso` 84.19 ns (64 B) · `Flee` 352.90 ns (64 B) · `NCalc` 1,069.90 ns (648 B) |
+| **`BatchEvaluation` `MathFormula`** (`EvaluateBatchRows`) | 8.60 ns (0 B) | **5.47 ns (0 B)** | **1.57×** | `DynamicExpresso` 5.70 ns · `NCalc.ToLambda` 7.04 ns · `MathEvaluator` 29.48 ns (40 B) |
+| **`BatchEvaluation` `MathFormula`** (`EvaluateBatch` SoA) | 2.44 ns (0 B) | **2.37 ns (0 B)** | **1.03×** | Rank #1 (0 B) |
+| **Cold Compile + First Eval** (Tier-1 Cooperative Rule) | 62.03 µs (28.13 KB) | **145.96 µs (40.09 KB)** | — | `DynamicExpresso` 830.89 µs (78.91 KB, **5.7× slower**) · `Flee` 2,069.28 µs (642.44 KB, **14.2× slower**) |
+
+### Phase 1 — Unmanaged Struct & Nested Struct Span Batch (1,000 structs, per struct)
+
+Expression: `unitPrice * quantity * (1 - discount) + dimensions.width * dimensions.height`
+
+| Method | Mean | Allocated | vs. Baseline |
+| --- | ---: | ---: | --- |
+| `CSharp_DirectLoop` | 2.45 ns | 0 B | Hand-written C# reference |
+| **`NetCalc_StructBatch`** (`EvaluateBatch`) | **2.72 ns** | **0 B** | **2.77× faster** than flatten + `BatchRows`, **3.04× faster** than `DynamicExpresso` |
+| **`NetCalc_StructSum`** (`Sum`) | **2.81 ns** | **0 B** | **2.68× faster** than flatten + `BatchRows`, **2.94× faster** than `DynamicExpresso` |
+| `NetCalc_LegacyFlattenAndBatchRows` | 7.54 ns | 0 B | Pre-`0.4.2` flatten-to-`double[]` + `EvaluateBatchRows` |
+| `DynamicExpresso_StructLoop` | 8.28 ns | 0 B | Compiled delegate in C# loop |
+| `NetCalc_StructSession` | 28.94 ns | 0 B | Single-struct session per call |
+
+### Phase 2 — Live `.NET` Class Tier-1 Business Rule (1,000 objects, per object)
+
+Expression: `!isCancelled and (tier == 'gold' or tier == 'platinum') and startsWith(toLower(email), 'vip') and (expiresAt ?? date('2099-01-01')) > createdAt + duration('30d')`
+
+| Method | Mean | Allocated | Notes |
+| --- | ---: | ---: | --- |
+| **`NetCalc_ObjectCountMatches`** | **14.18 ns** | **0 B** | **1.74× faster than hand-written C#** (zero-alloc fused UTF-16 ASCII case folding) |
+| **`NetCalc_ObjectBatchBool`** | **19.35 ns** | **0 B** | **1.28× faster than hand-written C#**, **2.38× faster** than `DynamicExpresso` |
+| `CSharp_DirectLoop` | 24.71 ns | 18 B | Hand-written C# (`email.ToLowerInvariant()` allocates strings) |
+| **`NetCalc_TypedClassSession`** | **27.37 ns** | **0 B** | Zero-CAS single-object session (**1.68× faster** than `DynamicExpresso`) |
+| **`NetCalc_TypedClassSingle`** | **40.80 ns** | **0 B** | Thread-safe single-object call |
+| `DynamicExpresso_ObjectLoop` | 46.00 ns | 18 B | Compiled `Func<BenchOrderModel, bool>` |
+| `Flee_ObjectLoop` | 185.68 ns | 18 B | Compiled Flee context |
+| `NetCalc_DynamicBoundLoop` | 227.29 ns | 0 B | Re-binding 5 dynamic variables per object |
+
+### Phase 3 — Polymorphic GDV & Tiered Inline Caches (1,000 `IPricedLine[]`, per object)
+
+Expression: `unitPrice * quantity * (1 - discountRate)` across `StandardLine`, `VipLine`, `PromoLine`, and `BulkLine` (all 0 B allocated).
+
+| Distribution | `NetCalc_GdvSum` | `NetCalc_GdvBatch` | `CSharp_InterfaceVirtualLoop` | `DynamicExpresso_InterfaceLoop` |
+| --- | ---: | ---: | ---: | ---: |
+| **Monomorphic** (1 type) | **4.36 ns** | 5.41 ns | 3.56 ns | 9.98 ns (**2.29× slower**) |
+| **Bimorphic** (2 types) | **4.64 ns** | 6.19 ns | 4.45 ns | 13.40 ns (**2.89× slower**) |
+| **Megamorphic** (4 types) | **5.85 ns** | 7.58 ns | 4.77 ns | 12.07 ns (**2.07× slower**) |
+
+### Phase 4 — Embedded Struct-in-Class & GC Write-Barrier String Batch (1,000 objects, per object)
+
+| Method | Mean | Allocated | Notes |
+| --- | ---: | ---: | --- |
+| **`NetCalc_EmbeddedStructBatch`** (`bounds.width * bounds.height * bounds.depth`) | **1.94 ns** | **0 B** | **1.19× faster than hand-written C#** (`2.31 ns`, 0 B); zero-copy `ClassStruct` loads |
+| `CSharp_EmbeddedStructLoop` | 2.31 ns | 0 B | Hand-written C# loop |
+| **`NetCalc_WriteBarrierStringBatch`** (`EvaluateBatchStrings`) | **21.91 ns** | **0 B** | Direct `WindowStoreObj` with CLR card-table write barrier + array covariance check |
+| `CSharp_StringBatchLoop` / `DynamicExpresso_StringBatchLoop` | 9.05 ns / 9.16 ns | 0 B | CoreCLR RyuJIT loop (`DynamicExpresso` degrades ~100× under NativeAOT) |

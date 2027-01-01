@@ -1,6 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using NetCalc.Compilation;
 using NetCalc.Parsing;
 using MicroJit.Runtime;
@@ -32,6 +31,9 @@ public sealed class CompiledExpression : IDisposable
     private readonly StringComparer _comparer;
     private readonly bool _usesVariadicScratchStack;
     private readonly bool _isDynamic;
+    private readonly bool _isCooperativeDynamic;
+    private readonly bool _cooperativeReturnsBool;
+    private readonly string[]? _cooperativeConstStrings;
     private readonly CalcValueKind _fastResultKind;
     private readonly DynamicModuleState? _dynamicModuleState;
     private readonly MathCompileOptions _compileOptions;
@@ -39,6 +41,7 @@ public sealed class CompiledExpression : IDisposable
     private readonly OptimizationLevel _tierTargetLevel;
 
     private CompiledExpression? _dynamicFallback;
+    private CompiledExpression? _managedDynamicFallback;
     private BatchKernel? _batchKernel;
     private BatchKernel? _inPlaceBatchKernel;
 
@@ -58,7 +61,10 @@ public sealed class CompiledExpression : IDisposable
         DynamicModuleState? dynamicModuleState,
         MathCompileOptions compileOptions,
         bool mayTierUpToSimdBatch = false,
-        OptimizationLevel tierTargetLevel = OptimizationLevel.O1)
+        OptimizationLevel tierTargetLevel = OptimizationLevel.O1,
+        bool isCooperativeDynamic = false,
+        bool cooperativeReturnsBool = false,
+        string[]? cooperativeConstStrings = null)
     {
         ExpressionText = expressionText;
         _module = module;
@@ -71,6 +77,9 @@ public sealed class CompiledExpression : IDisposable
         _comparer = comparer;
         _usesVariadicScratchStack = usesVariadicScratchStack;
         _isDynamic = isDynamic;
+        _isCooperativeDynamic = isCooperativeDynamic;
+        _cooperativeReturnsBool = cooperativeReturnsBool;
+        _cooperativeConstStrings = cooperativeConstStrings;
         _fastResultKind = fastResultKind;
         _dynamicModuleState = dynamicModuleState;
         _compileOptions = compileOptions;
@@ -105,6 +114,9 @@ public sealed class CompiledExpression : IDisposable
     /// <summary>Indicates whether this expression compiled using the dynamic <see cref="CalcValue"/> pipeline.</summary>
     public bool IsDynamic => _isDynamic;
 
+    /// <summary>Indicates whether this dynamic expression runs on MicroJit's zero-callback cooperative-GC <c>ObjPtr</c> native path.</summary>
+    internal bool IsCooperativeDynamic => _isCooperativeDynamic;
+
     /// <summary>Indicates whether the expression's native compiled assets have been disposed.</summary>
     public bool IsDisposed => _module.IsDisposed;
 
@@ -116,25 +128,28 @@ public sealed class CompiledExpression : IDisposable
     {
         var mainTask = _module.WaitForPendingTierUpsAsync(cancellationToken);
         var dyn = Volatile.Read(ref _dynamicFallback);
+        var managedDyn = Volatile.Read(ref _managedDynamicFallback);
         var bk = Volatile.Read(ref _batchKernel);
         var ip = Volatile.Read(ref _inPlaceBatchKernel);
-        if (dyn is null && bk is null && ip is null)
+        if (dyn is null && managedDyn is null && bk is null && ip is null)
         {
             return mainTask;
         }
 
-        return WaitAllPendingTierUpsAsync(mainTask, dyn, bk, ip, cancellationToken);
+        return WaitAllPendingTierUpsAsync(mainTask, dyn, managedDyn, bk, ip, cancellationToken);
     }
 
     private static async Task WaitAllPendingTierUpsAsync(
         Task mainTask,
         CompiledExpression? dyn,
+        CompiledExpression? managedDyn,
         BatchKernel? bk,
         BatchKernel? ip,
         CancellationToken cancellationToken)
     {
         await mainTask.ConfigureAwait(false);
         if (dyn is not null) await dyn.WaitForPendingTierUpsAsync(cancellationToken).ConfigureAwait(false);
+        if (managedDyn is not null) await managedDyn.WaitForPendingTierUpsAsync(cancellationToken).ConfigureAwait(false);
         if (bk is not null) await bk.Module.WaitForPendingTierUpsAsync(cancellationToken).ConfigureAwait(false);
         if (ip is not null) await ip.Module.WaitForPendingTierUpsAsync(cancellationToken).ConfigureAwait(false);
     }
@@ -298,6 +313,39 @@ public sealed class CompiledExpression : IDisposable
             return WrapFastResult(Evaluate());
         }
 
+        if (_isCooperativeDynamic)
+        {
+            var frame = DynamicNativeFrame.RentThreadLocal(_variableNames.Length);
+            try
+            {
+                if (_variableNames.Length > 0)
+                {
+                    if (_defaultVariableArguments is null)
+                    {
+                        throw CreateVariableCountMismatch(0);
+                    }
+
+                    for (int i = 0; i < _variableNames.Length; i++)
+                    {
+                        if (_defaultVariableArguments[i] is { } def)
+                        {
+                            frame.SetVariable(i, def.ResolveCalcValue(_variableNames[i]));
+                        }
+                        else
+                        {
+                            throw new MathEvaluationException($"Variable '{_variableNames[i]}' was not provided.");
+                        }
+                    }
+                }
+
+                return InvokeCooperativeValue(frame);
+            }
+            finally
+            {
+                frame.ClearReferences(_variableNames.Length);
+            }
+        }
+
         var state = new DynamicEvalState(_variableNames.Length, _customFunctions.Length);
         if (_variableNames.Length > 0)
         {
@@ -326,6 +374,16 @@ public sealed class CompiledExpression : IDisposable
     {
         if (!_isDynamic) return WrapFastResult(Evaluate(arg0));
         ValidatePositionalCount(1);
+        if (_isCooperativeDynamic)
+        {
+            var frame = DynamicNativeFrame.RentThreadLocal(1);
+            try
+            {
+                frame.SetVariable(0, CalcValue.FromDouble(arg0));
+                return InvokeCooperativeValue(frame);
+            }
+            finally { frame.ClearReferences(1); }
+        }
         var state = new DynamicEvalState(1, _customFunctions.Length);
         state.SetVariable(0, CalcValue.FromDouble(arg0));
         return InvokeDynamic(state);
@@ -335,6 +393,17 @@ public sealed class CompiledExpression : IDisposable
     {
         if (!_isDynamic) return WrapFastResult(Evaluate(arg0, arg1));
         ValidatePositionalCount(2);
+        if (_isCooperativeDynamic)
+        {
+            var frame = DynamicNativeFrame.RentThreadLocal(2);
+            try
+            {
+                frame.SetVariable(0, CalcValue.FromDouble(arg0));
+                frame.SetVariable(1, CalcValue.FromDouble(arg1));
+                return InvokeCooperativeValue(frame);
+            }
+            finally { frame.ClearReferences(2); }
+        }
         var state = new DynamicEvalState(2, _customFunctions.Length);
         state.SetVariable(0, CalcValue.FromDouble(arg0));
         state.SetVariable(1, CalcValue.FromDouble(arg1));
@@ -345,6 +414,18 @@ public sealed class CompiledExpression : IDisposable
     {
         if (!_isDynamic) return WrapFastResult(Evaluate(arg0, arg1, arg2));
         ValidatePositionalCount(3);
+        if (_isCooperativeDynamic)
+        {
+            var frame = DynamicNativeFrame.RentThreadLocal(3);
+            try
+            {
+                frame.SetVariable(0, CalcValue.FromDouble(arg0));
+                frame.SetVariable(1, CalcValue.FromDouble(arg1));
+                frame.SetVariable(2, CalcValue.FromDouble(arg2));
+                return InvokeCooperativeValue(frame);
+            }
+            finally { frame.ClearReferences(3); }
+        }
         var state = new DynamicEvalState(3, _customFunctions.Length);
         state.SetVariable(0, CalcValue.FromDouble(arg0));
         state.SetVariable(1, CalcValue.FromDouble(arg1));
@@ -356,6 +437,19 @@ public sealed class CompiledExpression : IDisposable
     {
         if (!_isDynamic) return WrapFastResult(Evaluate(arg0, arg1, arg2, arg3));
         ValidatePositionalCount(4);
+        if (_isCooperativeDynamic)
+        {
+            var frame = DynamicNativeFrame.RentThreadLocal(4);
+            try
+            {
+                frame.SetVariable(0, CalcValue.FromDouble(arg0));
+                frame.SetVariable(1, CalcValue.FromDouble(arg1));
+                frame.SetVariable(2, CalcValue.FromDouble(arg2));
+                frame.SetVariable(3, CalcValue.FromDouble(arg3));
+                return InvokeCooperativeValue(frame);
+            }
+            finally { frame.ClearReferences(4); }
+        }
         var state = new DynamicEvalState(4, _customFunctions.Length);
         state.SetVariable(0, CalcValue.FromDouble(arg0));
         state.SetVariable(1, CalcValue.FromDouble(arg1));
@@ -370,6 +464,20 @@ public sealed class CompiledExpression : IDisposable
         if (values.Length < _variableNames.Length)
         {
             throw CreateVariableCountMismatch(values.Length);
+        }
+
+        if (_isCooperativeDynamic)
+        {
+            var frame = DynamicNativeFrame.RentThreadLocal(_variableNames.Length);
+            try
+            {
+                for (int i = 0; i < _variableNames.Length; i++)
+                {
+                    frame.SetVariable(i, CalcValue.FromDouble(values[i]));
+                }
+                return InvokeCooperativeValue(frame);
+            }
+            finally { frame.ClearReferences(_variableNames.Length); }
         }
 
         var state = new DynamicEvalState(_variableNames.Length, _customFunctions.Length);
@@ -392,6 +500,20 @@ public sealed class CompiledExpression : IDisposable
             }
 
             return WrapFastResult(Evaluate(arguments));
+        }
+
+        if (_isCooperativeDynamic)
+        {
+            var frame = DynamicNativeFrame.RentThreadLocal(_variableNames.Length);
+            try
+            {
+                for (int i = 0; i < _variableNames.Length; i++)
+                {
+                    frame.SetVariable(i, ResolveCalcVariable(i, arguments));
+                }
+                return InvokeCooperativeValue(frame);
+            }
+            finally { frame.ClearReferences(_variableNames.Length); }
         }
 
         var state = new DynamicEvalState(_variableNames.Length, _customFunctions.Length);
@@ -424,6 +546,20 @@ public sealed class CompiledExpression : IDisposable
             return WrapFastResult(Evaluate(arguments));
         }
 
+        if (_isCooperativeDynamic)
+        {
+            var frame = DynamicNativeFrame.RentThreadLocal(_variableNames.Length);
+            try
+            {
+                for (int i = 0; i < _variableNames.Length; i++)
+                {
+                    frame.SetVariable(i, ResolveCalcVariable(i, arguments));
+                }
+                return InvokeCooperativeValue(frame);
+            }
+            finally { frame.ClearReferences(_variableNames.Length); }
+        }
+
         var state = new DynamicEvalState(_variableNames.Length, _customFunctions.Length);
         for (int i = 0; i < _variableNames.Length; i++)
         {
@@ -451,8 +587,45 @@ public sealed class CompiledExpression : IDisposable
     public bool EvaluateBoolean(double arg0, double arg1) => _isDynamic ? EvaluateValue(arg0, arg1).AsBoolean() : Evaluate(arg0, arg1) != 0.0;
     public bool EvaluateBoolean(double arg0, double arg1, double arg2) => _isDynamic ? EvaluateValue(arg0, arg1, arg2).AsBoolean() : Evaluate(arg0, arg1, arg2) != 0.0;
     public bool EvaluateBoolean(double arg0, double arg1, double arg2, double arg3) => _isDynamic ? EvaluateValue(arg0, arg1, arg2, arg3).AsBoolean() : Evaluate(arg0, arg1, arg2, arg3) != 0.0;
-    public bool EvaluateBoolean(IReadOnlyDictionary<string, MathArgument> arguments) => EvaluateValue(arguments).AsBoolean();
-    public bool EvaluateBoolean(params ReadOnlySpan<(string Name, MathArgument Value)> arguments) => EvaluateValue(arguments).AsBoolean();
+
+    public bool EvaluateBoolean(IReadOnlyDictionary<string, MathArgument> arguments)
+    {
+        if (_isCooperativeDynamic && _cooperativeReturnsBool)
+        {
+            ArgumentNullException.ThrowIfNull(arguments);
+            var frame = DynamicNativeFrame.RentThreadLocal(_variableNames.Length);
+            try
+            {
+                for (int i = 0; i < _variableNames.Length; i++)
+                {
+                    frame.SetVariable(i, ResolveCalcVariable(i, arguments));
+                }
+                return InvokeCooperativeBoolean(frame);
+            }
+            finally { frame.ClearReferences(_variableNames.Length); }
+        }
+
+        return EvaluateValue(arguments).AsBoolean();
+    }
+
+    public bool EvaluateBoolean(params ReadOnlySpan<(string Name, MathArgument Value)> arguments)
+    {
+        if (_isCooperativeDynamic && _cooperativeReturnsBool)
+        {
+            var frame = DynamicNativeFrame.RentThreadLocal(_variableNames.Length);
+            try
+            {
+                for (int i = 0; i < _variableNames.Length; i++)
+                {
+                    frame.SetVariable(i, ResolveCalcVariable(i, arguments));
+                }
+                return InvokeCooperativeBoolean(frame);
+            }
+            finally { frame.ClearReferences(_variableNames.Length); }
+        }
+
+        return EvaluateValue(arguments).AsBoolean();
+    }
 
     public string EvaluateString() => EvaluateValue().AsString();
     public string EvaluateString(IReadOnlyDictionary<string, MathArgument> arguments) => EvaluateValue(arguments).AsString();
@@ -801,17 +974,16 @@ public sealed class CompiledExpression : IDisposable
 
         var kernel = GetOrCreateBatchKernel(inPlaceSingleVar: true);
         MathCallState? callState = customFunctions is not null ? BuildCallState(customFunctions) : null;
-        var bytes = MemoryMarshal.AsBytes(values);
 
         if (!kernel.UsesVariadicScratchStack)
         {
-            kernel.BatchFn.InvokeWithBytes(bytes, values.Length, callState: callState);
+            kernel.BatchFn.InvokeWithSpan(values, values.Length, callState: callState);
             return;
         }
 
         try
         {
-            kernel.BatchFn.InvokeWithBytes(bytes, values.Length, callState: callState);
+            kernel.BatchFn.InvokeWithSpan(values, values.Length, callState: callState);
         }
         catch
         {
@@ -828,6 +1000,7 @@ public sealed class CompiledExpression : IDisposable
     {
         _module.Dispose();
         Interlocked.Exchange(ref _dynamicFallback, null)?.Dispose();
+        Interlocked.Exchange(ref _managedDynamicFallback, null)?.Dispose();
         Interlocked.Exchange(ref _batchKernel, null)?.Dispose();
         Interlocked.Exchange(ref _inPlaceBatchKernel, null)?.Dispose();
     }
@@ -869,18 +1042,15 @@ public sealed class CompiledExpression : IDisposable
         Span<double> results,
         MathCallState? callState)
     {
-        var readChars = MemoryMarshal.Cast<double, char>(rows);
-        var writeChars = MemoryMarshal.Cast<double, char>(results);
-
         if (!kernel.UsesVariadicScratchStack)
         {
-            kernel.BatchFn.InvokeWithCharsReadAndWrite(readChars, writeChars, results.Length, callState: callState);
+            kernel.BatchFn.InvokeWithReadAndWriteSpans(rows, results, results.Length, callState: callState);
             return;
         }
 
         try
         {
-            kernel.BatchFn.InvokeWithCharsReadAndWrite(readChars, writeChars, results.Length, callState: callState);
+            kernel.BatchFn.InvokeWithReadAndWriteSpans(rows, results, results.Length, callState: callState);
         }
         catch
         {
@@ -969,6 +1139,77 @@ public sealed class CompiledExpression : IDisposable
         }
 
         return created;
+    }
+
+    private CompiledExpression GetOrCreateManagedDynamicFallback()
+    {
+        ObjectDisposedException.ThrowIf(_module.IsDisposed, this);
+
+        var existing = Volatile.Read(ref _managedDynamicFallback);
+        if (existing is not null)
+        {
+            return existing;
+        }
+
+        var ast = MathExpressionParser.Parse(ExpressionText);
+        var created = MathIrCompiler.Compile(ExpressionText, ast, _compileOptions, forceDynamic: true, forceManagedDynamic: true);
+
+        var prev = Interlocked.CompareExchange(ref _managedDynamicFallback, created, null);
+        if (prev is not null)
+        {
+            created.Dispose();
+            return prev;
+        }
+
+        if (_module.IsDisposed)
+        {
+            Interlocked.Exchange(ref _managedDynamicFallback, null)?.Dispose();
+            throw new ObjectDisposedException(nameof(CompiledExpression));
+        }
+
+        return created;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool InvokeCooperativeBoolean(DynamicNativeFrame frame)
+    {
+        int status = _cooperativeConstStrings is null
+            ? _evalFn.InvokeI32WithObject(frame)
+            : _evalFn.InvokeI32WithObjects(frame, _cooperativeConstStrings);
+
+        if (status >= 0)
+        {
+            return _cooperativeReturnsBool ? status != 0 : frame.GetResult().AsBoolean();
+        }
+
+        return InvokeManagedDynamicBailout(frame).AsBoolean();
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal CalcValue InvokeCooperativeValue(DynamicNativeFrame frame)
+    {
+        int status = _cooperativeConstStrings is null
+            ? _evalFn.InvokeI32WithObject(frame)
+            : _evalFn.InvokeI32WithObjects(frame, _cooperativeConstStrings);
+
+        if (status >= 0)
+        {
+            return _cooperativeReturnsBool ? CalcValue.FromBoolean(status != 0) : frame.GetResult();
+        }
+
+        return InvokeManagedDynamicBailout(frame);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private CalcValue InvokeManagedDynamicBailout(DynamicNativeFrame frame)
+    {
+        var fallback = GetOrCreateManagedDynamicFallback();
+        var state = new DynamicEvalState(_variableNames.Length, 0);
+        for (int i = 0; i < _variableNames.Length; i++)
+        {
+            state.SetVariable(i, frame.GetVariable(i));
+        }
+        return fallback.InvokeDynamic(state);
     }
 
     internal CalcValue InvokeDynamic(DynamicEvalState state)
@@ -1373,8 +1614,10 @@ public sealed class BoundExpressionEvaluator
     private readonly CalcValue[] _calcValues;
     private Func<CalcValue>?[]? _lazyProviders;
     private readonly bool[] _assigned;
+    private int _unassignedCount;
     private MathCallState? _callState;
     private DynamicEvalState? _dynamicState;
+    private DynamicNativeFrame? _nativeFrame;
     private bool _hasAnyLazyProvider;
     private bool _useDynamic;
 
@@ -1386,6 +1629,23 @@ public sealed class BoundExpressionEvaluator
         _numericValues = varCount > 0 ? new double[varCount] : Array.Empty<double>();
         _calcValues = varCount > 0 ? new CalcValue[varCount] : Array.Empty<CalcValue>();
         _assigned = varCount > 0 ? new bool[varCount] : Array.Empty<bool>();
+        _unassignedCount = varCount;
+
+        if (_useDynamic)
+        {
+            if (expression.IsCooperativeDynamic)
+            {
+                _nativeFrame = new DynamicNativeFrame(varCount);
+            }
+            else
+            {
+                _dynamicState = new DynamicEvalState(varCount, expression.CustomFunctionsArray.Length);
+            }
+        }
+        else if (expression.CustomFunctionsArray.Length > 0)
+        {
+            _callState = new MathCallState(expression.CustomFunctionsArray.Length);
+        }
 
         if (expression.DefaultVariableArguments is { } defaults)
         {
@@ -1396,15 +1656,6 @@ public sealed class BoundExpressionEvaluator
                     SetVariableInternal(i, expression.VariableNamesArray[i], def);
                 }
             }
-        }
-
-        if (_useDynamic)
-        {
-            _dynamicState = new DynamicEvalState(varCount, expression.CustomFunctionsArray.Length);
-        }
-        else if (expression.CustomFunctionsArray.Length > 0)
-        {
-            _callState = new MathCallState(expression.CustomFunctionsArray.Length);
         }
     }
 
@@ -1451,10 +1702,12 @@ public sealed class BoundExpressionEvaluator
     /// <summary>Sets a numeric variable directly by positional index (zero dictionary lookup).</summary>
     public BoundExpressionEvaluator SetVariable(int index, double value)
     {
+        var cv = CalcValue.FromDouble(value);
         _numericValues[index] = value;
-        _calcValues[index] = CalcValue.FromDouble(value);
+        _calcValues[index] = cv;
+        _nativeFrame?.SetVariable(index, cv);
         if (_lazyProviders is not null) _lazyProviders[index] = null;
-        _assigned[index] = true;
+        MarkAssigned(index);
         return this;
     }
 
@@ -1469,13 +1722,14 @@ public sealed class BoundExpressionEvaluator
         }
 
         _calcValues[index] = value;
+        _nativeFrame?.SetVariable(index, value);
         if (!_useDynamic)
         {
             _numericValues[index] = value.AsDouble();
         }
 
         if (_lazyProviders is not null) _lazyProviders[index] = null;
-        _assigned[index] = true;
+        MarkAssigned(index);
         return this;
     }
 
@@ -1487,16 +1741,12 @@ public sealed class BoundExpressionEvaluator
             return EvaluateValue().AsDouble();
         }
 
-        int varCount = _numericValues.Length;
-        for (int i = 0; i < varCount; i++)
+        if (_unassignedCount != 0)
         {
-            if (!_assigned[i])
-            {
-                throw new MathEvaluationException(
-                    $"Variable '{_expression.VariableNamesArray[i]}' has not been assigned on this evaluator.");
-            }
+            ThrowUnassignedVariable();
         }
 
+        int varCount = _numericValues.Length;
         if (_hasAnyLazyProvider && _lazyProviders is not null)
         {
             for (int i = 0; i < varCount; i++)
@@ -1533,18 +1783,27 @@ public sealed class BoundExpressionEvaluator
             return _expression.WrapFastResult(Evaluate());
         }
 
+        if (_unassignedCount != 0)
+        {
+            ThrowUnassignedVariable();
+        }
+
+        if (_nativeFrame is { } frame)
+        {
+            if (_hasAnyLazyProvider && _lazyProviders is not null)
+            {
+                RefreshLazyProvidersToFrame(frame);
+            }
+
+            return _expression.InvokeCooperativeValue(frame);
+        }
+
         int varCount = _calcValues.Length;
         var state = _dynamicState!;
         state.ResetForCall();
 
         for (int i = 0; i < varCount; i++)
         {
-            if (!_assigned[i])
-            {
-                throw new MathEvaluationException(
-                    $"Variable '{_expression.VariableNamesArray[i]}' has not been assigned on this evaluator.");
-            }
-
             if (_hasAnyLazyProvider && _lazyProviders is not null && _lazyProviders[i] is { } provider)
             {
                 _calcValues[i] = provider();
@@ -1556,11 +1815,61 @@ public sealed class BoundExpressionEvaluator
         return _expression.InvokeDynamic(state);
     }
 
-    public bool EvaluateBoolean() => EvaluateValue().AsBoolean();
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool EvaluateBoolean()
+    {
+        if (_nativeFrame is { } frame && !_hasAnyLazyProvider && _unassignedCount == 0)
+        {
+            return _expression.InvokeCooperativeBoolean(frame);
+        }
+
+        return EvaluateValue().AsBoolean();
+    }
+
     public string EvaluateString() => EvaluateValue().AsString();
     public long EvaluateInt64() => EvaluateValue().AsInt64();
     public DateTime EvaluateDateTime() => EvaluateValue().AsDateTime();
     public TimeSpan EvaluateTimeSpan() => EvaluateValue().AsTimeSpan();
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void MarkAssigned(int index)
+    {
+        if (!_assigned[index])
+        {
+            _assigned[index] = true;
+            _unassignedCount--;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void RefreshLazyProvidersToFrame(DynamicNativeFrame frame)
+    {
+        for (int i = 0; i < _calcValues.Length; i++)
+        {
+            if (_lazyProviders![i] is { } provider)
+            {
+                var val = provider();
+                _calcValues[i] = val;
+                frame.SetVariable(i, val);
+            }
+        }
+    }
+
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ThrowUnassignedVariable()
+    {
+        for (int i = 0; i < _assigned.Length; i++)
+        {
+            if (!_assigned[i])
+            {
+                throw new MathEvaluationException(
+                    $"Variable '{_expression.VariableNamesArray[i]}' has not been assigned on this evaluator.");
+            }
+        }
+
+        throw new MathEvaluationException("One or more variables have not been assigned on this evaluator.");
+    }
 
     private void SetVariableInternal(int varIdx, string name, MathArgument argument)
     {
@@ -1572,6 +1881,7 @@ public sealed class BoundExpressionEvaluator
             }
 
             _calcValues[varIdx] = argument.RawValue;
+            _nativeFrame?.SetVariable(varIdx, argument.RawValue);
             if (!_useDynamic)
             {
                 _numericValues[varIdx] = argument.RawValue.AsDouble();
@@ -1598,7 +1908,7 @@ public sealed class BoundExpressionEvaluator
                 $"Argument '{name}' is a function of arity {argument.Arity} and cannot be assigned to variable '{name}'.");
         }
 
-        _assigned[varIdx] = true;
+        MarkAssigned(varIdx);
     }
 
     private void UpgradeToDynamic()
@@ -1606,19 +1916,35 @@ public sealed class BoundExpressionEvaluator
         if (_useDynamic) return;
 
         var dynamicExpr = _expression.GetOrCreateDynamicFallback();
-        var state = new DynamicEvalState(dynamicExpr.VariableNamesArray.Length, dynamicExpr.CustomFunctionsArray.Length);
+        int varCount = dynamicExpr.VariableNamesArray.Length;
 
-        if (_callState is not null)
+        if (dynamicExpr.IsCooperativeDynamic)
         {
-            int len = Math.Min(_callState.Functions.Length, state.Functions.Length);
-            for (int i = 0; i < len; i++)
+            var frame = new DynamicNativeFrame(varCount);
+            for (int i = 0; i < varCount; i++)
             {
-                state.Functions[i] = _callState.Functions[i];
+                if (_assigned[i])
+                {
+                    frame.SetVariable(i, _calcValues[i]);
+                }
             }
+            _nativeFrame = frame;
+        }
+        else
+        {
+            var state = new DynamicEvalState(varCount, dynamicExpr.CustomFunctionsArray.Length);
+            if (_callState is not null)
+            {
+                int len = Math.Min(_callState.Functions.Length, state.Functions.Length);
+                for (int i = 0; i < len; i++)
+                {
+                    state.Functions[i] = _callState.Functions[i];
+                }
+            }
+            _dynamicState = state;
         }
 
         _expression = dynamicExpr;
-        _dynamicState = state;
         _callState = null;
         _useDynamic = true;
     }

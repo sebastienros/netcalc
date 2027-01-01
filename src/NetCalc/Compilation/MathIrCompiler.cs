@@ -33,7 +33,8 @@ internal static class MathIrCompiler
         string expressionText,
         MathNode ast,
         MathCompileOptions options,
-        bool forceDynamic = false)
+        bool forceDynamic = false,
+        bool forceManagedDynamic = false)
     {
         // 1. Full Tier-1 constant folding pass (resolves compile-time constants and folds pure subexpressions).
         var folded = FoldConstants(ast, options);
@@ -75,11 +76,16 @@ internal static class MathIrCompiler
             }
         }
 
-        // 3. Choose unboxed F64 fast-path vs full dynamic Tier-1 path.
+        // 3. Choose unboxed F64 fast-path vs cooperative-GC ObjPtr dynamic path vs managed-helper dynamic path.
         bool useDynamic = forceDynamic || RequiresDynamicMode(folded, options, defaultVarArgs);
 
         if (useDynamic)
         {
+            if (!forceManagedDynamic && CooperativeDynamicCompiler.CanCompile(folded, options))
+            {
+                return CooperativeDynamicCompiler.Compile(expressionText, folded, options, varNames, varIndexMap, defaultVarArgs);
+            }
+
             return CompileDynamicPath(expressionText, folded, options, varNames, varIndexMap, defaultVarArgs);
         }
 
@@ -553,7 +559,7 @@ internal static class MathIrCompiler
         _ => new ConstantValueNode(value),
     };
 
-    private static MathNode FoldConstants(MathNode node, MathCompileOptions options)
+    internal static MathNode FoldConstants(MathNode node, MathCompileOptions options, bool flattenMemberAccess = true)
     {
         switch (node)
         {
@@ -570,9 +576,19 @@ internal static class MathIrCompiler
                     ? ToLiteralNode(constVal)
                     : v;
 
+            case MemberAccessNode ma:
+                if (flattenMemberAccess && ma.TryGetDottedPath(out string dotted))
+                {
+                    return TryResolveCompileTimeConstant(dotted, options, out var dottedConst)
+                        ? ToLiteralNode(dottedConst)
+                        : new VariableNode(dotted);
+                }
+
+                return ma;
+
             case UnaryNode u:
             {
-                var operand = FoldConstants(u.Operand, options);
+                var operand = FoldConstants(u.Operand, options, flattenMemberAccess);
                 if (TryGetConstantValue(operand, out var val))
                 {
                     return ToLiteralNode(CalcOperations.EvalUnary(u.Op, val));
@@ -583,8 +599,8 @@ internal static class MathIrCompiler
 
             case BinaryNode b:
             {
-                var left = FoldConstants(b.Left, options);
-                var right = FoldConstants(b.Right, options);
+                var left = FoldConstants(b.Left, options, flattenMemberAccess);
+                var right = FoldConstants(b.Right, options, flattenMemberAccess);
 
                 if (TryGetConstantValue(left, out var leftVal))
                 {
@@ -617,16 +633,16 @@ internal static class MathIrCompiler
 
             case TernaryNode t:
             {
-                var cond = FoldConstants(t.Condition, options);
+                var cond = FoldConstants(t.Condition, options, flattenMemberAccess);
                 if (TryGetConstantValue(cond, out var condVal))
                 {
                     return condVal.IsTruthy()
-                        ? FoldConstants(t.WhenTrue, options)
-                        : FoldConstants(t.WhenFalse, options);
+                        ? FoldConstants(t.WhenTrue, options, flattenMemberAccess)
+                        : FoldConstants(t.WhenFalse, options, flattenMemberAccess);
                 }
 
-                var whenTrue = FoldConstants(t.WhenTrue, options);
-                var whenFalse = FoldConstants(t.WhenFalse, options);
+                var whenTrue = FoldConstants(t.WhenTrue, options, flattenMemberAccess);
+                var whenFalse = FoldConstants(t.WhenFalse, options, flattenMemberAccess);
                 return ReferenceEquals(cond, t.Condition)
                     && ReferenceEquals(whenTrue, t.WhenTrue)
                     && ReferenceEquals(whenFalse, t.WhenFalse)
@@ -641,12 +657,12 @@ internal static class MathIrCompiler
                 // Short-circuit constant fold `if(cond, a, b)`.
                 if (!isOverridden && c.Arguments.Length == 3 && c.Name.Equals("if", StringComparison.OrdinalIgnoreCase))
                 {
-                    var cond = FoldConstants(c.Arguments[0], options);
+                    var cond = FoldConstants(c.Arguments[0], options, flattenMemberAccess);
                     if (TryGetConstantValue(cond, out var condVal))
                     {
                         return condVal.IsTruthy()
-                            ? FoldConstants(c.Arguments[1], options)
-                            : FoldConstants(c.Arguments[2], options);
+                            ? FoldConstants(c.Arguments[1], options, flattenMemberAccess)
+                            : FoldConstants(c.Arguments[2], options, flattenMemberAccess);
                     }
                 }
 
@@ -656,7 +672,7 @@ internal static class MathIrCompiler
                     var foldedList = new List<MathNode>(c.Arguments.Length);
                     for (int i = 0; i < c.Arguments.Length; i++)
                     {
-                        var arg = FoldConstants(c.Arguments[i], options);
+                        var arg = FoldConstants(c.Arguments[i], options, flattenMemberAccess);
                         if (TryGetConstantValue(arg, out var argVal))
                         {
                             if (!argVal.IsNull)
@@ -694,7 +710,7 @@ internal static class MathIrCompiler
                 var foldedArgs = new MathNode[c.Arguments.Length];
                 for (int i = 0; i < c.Arguments.Length; i++)
                 {
-                    foldedArgs[i] = FoldConstants(c.Arguments[i], options);
+                    foldedArgs[i] = FoldConstants(c.Arguments[i], options, flattenMemberAccess);
                     if (!ReferenceEquals(foldedArgs[i], c.Arguments[i]))
                     {
                         anyChanged = true;
